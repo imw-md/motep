@@ -574,6 +574,210 @@ static inline void accumulate_dgdcs_dsdcs_fused(
 }
 
 /* ==========================================================================
+ * Accumulate dgdcs/dsdcs by propagating tangents w.r.t. the radial coefficients
+ * c = (species, mu, rb) instead of the neighbour positions.
+ *
+ * d(dE/dr)/dc = sum_b dw_b/dc * J_b + sum_b w_b * dJ_b/dc, with w = dedmb.
+ * dw/dc is a forward-over-reverse sweep of width n_c = species*rfc*rbs, which
+ * is narrower than the 3*n_neighbors of the dgdmb sweep when few species are
+ * present. Computes dedmb as a by-product.
+ * Workspaces tan/adj hold alpha_moments_count * n_c doubles each.
+ * ========================================================================== */
+static inline void accumulate_dgdcs_dsdcs_ctangent(
+    int i,
+    int itype,
+    int n_atoms,
+    int n_neighbors,
+    const int *js_i,
+    const double *rs_i,
+    const double *r_abs,
+    const double *r_unit,
+    const double *rb_vals,
+    const double *rb_derivs,
+    const int *alpha_index_basic,
+    int n_basic,
+    const int *alpha_index_times,
+    int n_times,
+    int alpha_moments_count,
+    const int *alpha_moment_mapping,
+    int n_alpha_scalar,
+    const double *moment_coeffs,
+    const double *moment_values,
+    const double *moment_jac_rs,
+    int species_count,
+    const int *jtypes,
+    int radial_funcs_count,
+    int radial_basis_size,
+    const double *moment_jac_cs,
+    double *dedmb,
+    double *tan,
+    double *adj,
+    double *g,
+    double *dgdcs,
+    double *dsdcs)
+{
+    int rfc = radial_funcs_count;
+    int rbs = radial_basis_size;
+    int n_c = species_count * rfc * rbs;
+    int row = n_neighbors * 3;
+
+    /* Basic-moment rows of moment_jac_cs already have the [species, mu, rb] layout. */
+    memcpy(tan, moment_jac_cs, (size_t)n_basic * n_c * sizeof(double));
+    memset(tan + (size_t)n_basic * n_c, 0, (size_t)(alpha_moments_count - n_basic) * n_c * sizeof(double));
+    memset(adj, 0, (size_t)alpha_moments_count * n_c * sizeof(double));
+
+    for (int it = 0; it < n_times; it++)
+    {
+        int i1 = alpha_index_times[it * 4 + 0];
+        int i2 = alpha_index_times[it * 4 + 1];
+        double mult = (double)alpha_index_times[it * 4 + 2];
+        int i3 = alpha_index_times[it * 4 + 3];
+        double c1 = mult * moment_values[i2];
+        double c2 = mult * moment_values[i1];
+        const double *restrict t1 = tan + (size_t)i1 * n_c;
+        const double *restrict t2 = tan + (size_t)i2 * n_c;
+        double *restrict t3 = tan + (size_t)i3 * n_c;
+        for (int e = 0; e < n_c; e++)
+            t3[e] += c1 * t1[e] + c2 * t2[e];
+    }
+
+    for (int a = 0; a < n_alpha_scalar; a++)
+        dedmb[alpha_moment_mapping[a]] = moment_coeffs[a];
+
+    for (int it = n_times - 1; it >= 0; it--)
+    {
+        int i1 = alpha_index_times[it * 4 + 0];
+        int i2 = alpha_index_times[it * 4 + 1];
+        double mult = (double)alpha_index_times[it * 4 + 2];
+        int i3 = alpha_index_times[it * 4 + 3];
+        double e3 = mult * dedmb[i3];
+        double m1 = mult * moment_values[i1];
+        double m2 = mult * moment_values[i2];
+
+        dedmb[i1] += e3 * moment_values[i2];
+        dedmb[i2] += e3 * moment_values[i1];
+
+        const double *restrict a3 = adj + (size_t)i3 * n_c;
+        const double *restrict t1 = tan + (size_t)i1 * n_c;
+        const double *restrict t2 = tan + (size_t)i2 * n_c;
+        if (i1 == i2)
+        {
+            double *restrict a1 = adj + (size_t)i1 * n_c;
+            for (int e = 0; e < n_c; e++)
+                a1[e] += 2.0 * (e3 * t2[e] + m2 * a3[e]);
+        }
+        else
+        {
+            double *restrict a1 = adj + (size_t)i1 * n_c;
+            double *restrict a2 = adj + (size_t)i2 * n_c;
+            for (int e = 0; e < n_c; e++)
+            {
+                double x = a3[e];
+                a1[e] += e3 * t2[e] + m2 * x;
+                a2[e] += e3 * t1[e] + m1 * x;
+            }
+        }
+    }
+
+    /* g[c][k][xyz] = sum_b adj[b][c] * J_b[k][xyz] */
+    memset(g, 0, (size_t)n_c * row * sizeof(double));
+    for (int b = 0; b < n_basic; b++)
+    {
+        const double *restrict jb = moment_jac_rs + (size_t)b * row;
+        const double *ab = adj + (size_t)b * n_c;
+        for (int c = 0; c < n_c; c++)
+        {
+            double u = ab[c];
+            if (u == 0.0)
+                continue;
+            double *restrict gc = g + (size_t)c * row;
+            for (int e = 0; e < row; e++)
+                gc[e] += u * jb[e];
+        }
+    }
+
+    /* sum_b w_b dJ_b/dc, factored over rb as in accumulate_dgdcs_dsdcs_fused. */
+    int max_pow;
+    double *pows = unit_pow_table(n_neighbors, r_unit, alpha_index_basic, n_basic, &max_pow);
+    int np1 = max_pow + 1;
+    double *omega = (double *)malloc(rfc * n_neighbors * sizeof(double));
+    double *q = (double *)malloc(rfc * n_neighbors * 3 * sizeof(double));
+    memset(omega, 0, rfc * n_neighbors * sizeof(double));
+    memset(q, 0, rfc * n_neighbors * 3 * sizeof(double));
+    for (int b = 0; b < n_basic; b++)
+    {
+        int mu = alpha_index_basic[b * 4 + 0];
+        int xpow = alpha_index_basic[b * 4 + 1];
+        int ypow = alpha_index_basic[b * 4 + 2];
+        int zpow = alpha_index_basic[b * 4 + 3];
+        double xyzpow = (double)(xpow + ypow + zpow);
+        double w = dedmb[b];
+        double *om = omega + mu * n_neighbors;
+        double *qm = q + mu * n_neighbors * 3;
+        for (int k = 0; k < n_neighbors; k++)
+        {
+            const double *pk = pows + k * 3 * np1;
+            double px = pk[xpow], py = pk[np1 + ypow], pz = pk[2 * np1 + zpow];
+            double wa = w * px * py * pz;
+            double gx = xpow > 0 ? xpow * pk[xpow - 1] * py * pz : 0.0;
+            double gy = ypow > 0 ? ypow * px * pk[np1 + ypow - 1] * pz : 0.0;
+            double gz = zpow > 0 ? zpow * px * py * pk[2 * np1 + zpow - 1] : 0.0;
+            om[k] += wa;
+            qm[k * 3 + 0] += w * gx - xyzpow * wa * r_unit[k * 3 + 0];
+            qm[k * 3 + 1] += w * gy - xyzpow * wa * r_unit[k * 3 + 1];
+            qm[k * 3 + 2] += w * gz - xyzpow * wa * r_unit[k * 3 + 2];
+        }
+    }
+    for (int mu = 0; mu < rfc; mu++)
+    {
+        for (int k = 0; k < n_neighbors; k++)
+        {
+            if (r_abs[k] <= 1e-10)
+                continue;
+            double inv_r = 1.0 / r_abs[k];
+            double om = omega[mu * n_neighbors + k];
+            const double *qk = q + (mu * n_neighbors + k) * 3;
+            int jtype = jtypes[k];
+            for (int i_rb = 0; i_rb < rbs; i_rb++)
+            {
+                double rb_val = rb_vals[i_rb * n_neighbors + k] * inv_r;
+                double rb_der = rb_derivs[i_rb * n_neighbors + k] * om;
+                double *gk = g + ((size_t)((jtype * rfc + mu) * rbs + i_rb) * row) + k * 3;
+                gk[0] += rb_der * r_unit[k * 3 + 0] + rb_val * qk[0];
+                gk[1] += rb_der * r_unit[k * 3 + 1] + rb_val * qk[1];
+                gk[2] += rb_der * r_unit[k * 3 + 2] + rb_val * qk[2];
+            }
+        }
+    }
+    free(pows);
+    free(omega);
+    free(q);
+
+    /* Neighbour scatter into dgdcs/dsdcs. */
+    for (int c = 0; c < n_c; c++)
+    {
+        const double *gc = g + (size_t)c * row;
+        size_t out = (size_t)itype * n_c + c;
+        double *dg = dgdcs + out * n_atoms * 3;
+        double *ds = dsdcs + out * 9;
+        for (int k = 0; k < n_neighbors; k++)
+        {
+            int j = js_i[k];
+            for (int ixyz = 0; ixyz < 3; ixyz++)
+            {
+                double v = gc[k * 3 + ixyz];
+                dg[i * 3 + ixyz] -= v;
+                if (j >= 0 && j < n_atoms)
+                    dg[j * 3 + ixyz] += v;
+            }
+            for (int ixyz0 = 0; ixyz0 < 3; ixyz0++)
+                for (int ixyz1 = 0; ixyz1 < 3; ixyz1++)
+                    ds[ixyz0 * 3 + ixyz1] += rs_i[k * 3 + ixyz0] * gc[k * 3 + ixyz1];
+        }
+    }
+}
+
+/* ==========================================================================
  * Accumulate mbd.dvdcs from basic moment jacobians
  * ========================================================================== */
 static inline void accumulate_mbd_dvdcs(
