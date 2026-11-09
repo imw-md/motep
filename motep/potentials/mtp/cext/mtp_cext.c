@@ -204,6 +204,16 @@ void calc_train(
 
     /* Note: rbd/mbd arrays are normally zeroed before enering this function */
 
+    /* Per-atom workspaces, allocated once: fresh multi-MB callocs per atom cost
+     * page faults and kernel zeroing at high level. */
+    size_t jac_size = (size_t)alpha_moments_count * n_neighbors * 3;
+    size_t cs_size = (size_t)n_basic * species_count * radial_funcs_count * rbs;
+    double *m = (double *)malloc(alpha_moments_count * sizeof(double));
+    double *m_jac = (double *)malloc(jac_size * sizeof(double));
+    double *dedmb = (double *)malloc(alpha_moments_count * sizeof(double));
+    double *dgdmb = (double *)malloc(jac_size * sizeof(double));
+    double *moment_jac_cs = (double *)malloc(cs_size * sizeof(double));
+
     /* ========================================================================
      * Main loop over atoms - compute training mode
      * ======================================================================== */
@@ -276,8 +286,8 @@ void calc_train(
         /* ====================================================================
          * Step 5: Allocate moment arrays and calculate basic moments
          * ==================================================================== */
-        double *m = (double *)calloc(alpha_moments_count, sizeof(double));
-        double *m_jac = (double *)calloc(alpha_moments_count * n_neighbors * 3, sizeof(double));
+        memset(m, 0, alpha_moments_count * sizeof(double));
+        memset(m_jac, 0, jac_size * sizeof(double));
 
         calc_basic_moments(n_neighbors, r_abs, r_unit, radial_funcs, drf_drs,
                            alpha_index_basic, n_basic,
@@ -297,8 +307,8 @@ void calc_train(
          * Reordered before the radial-coeff Jacobian so the fused kernel below
          * can fold dedmb in on the fly (dedmb does not depend on moment_jac_rc).
          * ==================================================================== */
-        double *dedmb = (double *)calloc(alpha_moments_count, sizeof(double));
-        double *dgdmb = (double *)calloc(alpha_moments_count * n_neighbors * 3, sizeof(double));
+        memset(dedmb, 0, alpha_moments_count * sizeof(double));
+        memset(dgdmb, 0, jac_size * sizeof(double));
 
         compute_dedmb_dgdmb(
             n_neighbors,
@@ -319,7 +329,7 @@ void calc_train(
          * fused kernel in Step 6c recomputes those derivatives and folds dedmb
          * in directly, so the 16 MB scratch is never streamed through RAM.
          * ==================================================================== */
-        double *moment_jac_cs = (double *)calloc(n_basic * species_count * radial_funcs_count * rbs, sizeof(double));
+        memset(moment_jac_cs, 0, cs_size * sizeof(double));
 
         calc_basic_moments_jac_radial_coeffs(
             n_neighbors, r_abs, r_unit, radial_basis, drb_drs,
@@ -369,9 +379,6 @@ void calc_train(
             mbd->dgdcs,
             mbd->dsdcs);
 
-        free(moment_jac_cs);
-        free(dedmb);
-        free(dgdmb);
 
         /* ====================================================================
          * Step 7: Accumulate mapped moments into mbd_vatoms
@@ -426,7 +433,11 @@ void calc_train(
         free(r_unit);
         free(radial_basis);
         free(radial_funcs);
-        free(m_jac);
-        free(m);
     }
+
+    free(m);
+    free(m_jac);
+    free(dedmb);
+    free(dgdmb);
+    free(moment_jac_cs);
 }
