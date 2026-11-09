@@ -333,6 +333,10 @@ static inline void contract_moment_jacobians_forward(
 
 /* ==========================================================================
  * Compute dedmb and dgdmb (backprop through moment contractions)
+ *
+ * Single forward-over-reverse sweep. alpha_index_times is topologically ordered
+ * (i3 > i1, i2), so in reverse order dedmb[i3] and dgdmb[i3] are final by the
+ * time a term with output i3 is visited.
  * ========================================================================== */
 static inline void compute_dedmb_dgdmb(
     int n_neighbors,
@@ -346,6 +350,7 @@ static inline void compute_dedmb_dgdmb(
     double *dedmb,
     double *dgdmb)
 {
+    int row = n_neighbors * 3;
 
     for (int i = 0; i < n_alpha_scalar; i++)
     {
@@ -356,47 +361,35 @@ static inline void compute_dedmb_dgdmb(
     {
         int i1 = alpha_index_times[it * 4 + 0];
         int i2 = alpha_index_times[it * 4 + 1];
-        int mult = alpha_index_times[it * 4 + 2];
+        double mult = (double)alpha_index_times[it * 4 + 2];
         int i3 = alpha_index_times[it * 4 + 3];
 
-        dedmb[i1] += mult * dedmb[i3] * moment_values[i2];
-        dedmb[i2] += mult * dedmb[i3] * moment_values[i1];
-    }
+        double e3 = mult * dedmb[i3];
+        double m1 = mult * moment_values[i1];
+        double m2 = mult * moment_values[i2];
 
-    for (int it = 0; it < n_times; it++)
-    {
-        int i1 = alpha_index_times[it * 4 + 0];
-        int i2 = alpha_index_times[it * 4 + 1];
-        int mult = alpha_index_times[it * 4 + 2];
-        int i3 = alpha_index_times[it * 4 + 3];
+        dedmb[i1] += e3 * moment_values[i2];
+        dedmb[i2] += e3 * moment_values[i1];
 
-        for (int k = 0; k < n_neighbors; k++)
+        const double *restrict g3 = dgdmb + i3 * row;
+        const double *restrict j1 = moment_jac_rs + i1 * row;
+        const double *restrict j2 = moment_jac_rs + i2 * row;
+
+        if (i1 == i2)
         {
-            for (int ixyz = 0; ixyz < 3; ixyz++)
-            {
-                dgdmb[(i1 * n_neighbors + k) * 3 + ixyz] +=
-                    mult * dedmb[i3] * moment_jac_rs[(i2 * n_neighbors + k) * 3 + ixyz];
-                dgdmb[(i2 * n_neighbors + k) * 3 + ixyz] +=
-                    mult * dedmb[i3] * moment_jac_rs[(i1 * n_neighbors + k) * 3 + ixyz];
-            }
+            double *restrict g1 = dgdmb + i1 * row;
+            for (int e = 0; e < row; e++)
+                g1[e] += 2.0 * (e3 * j2[e] + m2 * g3[e]);
         }
-    }
-
-    for (int it = n_times - 1; it >= 0; it--)
-    {
-        int i1 = alpha_index_times[it * 4 + 0];
-        int i2 = alpha_index_times[it * 4 + 1];
-        int mult = alpha_index_times[it * 4 + 2];
-        int i3 = alpha_index_times[it * 4 + 3];
-
-        for (int k = 0; k < n_neighbors; k++)
+        else
         {
-            for (int ixyz = 0; ixyz < 3; ixyz++)
+            double *restrict g1 = dgdmb + i1 * row;
+            double *restrict g2 = dgdmb + i2 * row;
+            for (int e = 0; e < row; e++)
             {
-                dgdmb[(i1 * n_neighbors + k) * 3 + ixyz] +=
-                    mult * dgdmb[(i3 * n_neighbors + k) * 3 + ixyz] * moment_values[i2];
-                dgdmb[(i2 * n_neighbors + k) * 3 + ixyz] +=
-                    mult * dgdmb[(i3 * n_neighbors + k) * 3 + ixyz] * moment_values[i1];
+                double a = g3[e];
+                g1[e] += e3 * j2[e] + m2 * a;
+                g2[e] += e3 * j1[e] + m1 * a;
             }
         }
     }
