@@ -461,6 +461,24 @@ static inline void accumulate_dgdcs_dsdcs_fused(
     int slice_size = species_count * rbs * n_neighbors * 3;
     double *slice = (double *)malloc(slice_size * sizeof(double));
 
+    int max_pow = 0;
+    for (int i_aib = 0; i_aib < n_basic; i_aib++)
+        for (int a = 1; a < 4; a++)
+            if (alpha_index_basic[i_aib * 4 + a] > max_pow)
+                max_pow = alpha_index_basic[i_aib * 4 + a];
+    /* pows[k][axis][p] = r_unit[k][axis]^p */
+    double *pows = (double *)malloc(n_neighbors * 3 * (max_pow + 1) * sizeof(double));
+    for (int k = 0; k < n_neighbors; k++)
+        for (int a = 0; a < 3; a++)
+        {
+            double *pa = pows + (k * 3 + a) * (max_pow + 1);
+            pa[0] = 1.0;
+            for (int p = 1; p <= max_pow; p++)
+                pa[p] = pa[p - 1] * r_unit[k * 3 + a];
+        }
+    double *omega = (double *)malloc(n_neighbors * sizeof(double));
+    double *q = (double *)malloc(n_neighbors * 3 * sizeof(double));
+
     for (int mu = 0; mu < rfc; mu++)
     {
         int g_start = mu_group_offsets[mu];
@@ -470,73 +488,59 @@ static inline void accumulate_dgdcs_dsdcs_fused(
 
         memset(slice, 0, slice_size * sizeof(double));
 
-        /* Loop 1 (fused recompute): der{0,1,2} * dedmb[i_aib] -> slice.
-         * Mirrors calc_basic_moments_jac_radial_coeffs' derivative block. */
+        /* Loop 1: the derivative of basic moment i w.r.t. r_k is
+         *   rb_der[rb,k] * r_unit_k * Y_i + rb_val[rb,k] * (grad Y_i - n_i r_unit_k Y_i) / r_k,
+         * whose angular factors do not depend on rb. So dedmb is folded into
+         * per-neighbour weights first (omega: scalar, q: 3-vector), and the rb
+         * loop then runs once per neighbour instead of once per basic moment. */
+        memset(omega, 0, n_neighbors * sizeof(double));
+        memset(q, 0, n_neighbors * 3 * sizeof(double));
         for (int idx = g_start; idx < g_end; idx++)
         {
             int i_aib = mu_group_members[idx];
             int xpow = alpha_index_basic[i_aib * 4 + 1];
             int ypow = alpha_index_basic[i_aib * 4 + 2];
             int zpow = alpha_index_basic[i_aib * 4 + 3];
-            int xyzpow = xpow + ypow + zpow;
-            double v1 = dedmb[i_aib];
+            double xyzpow = (double)(xpow + ypow + zpow);
+            double w = dedmb[i_aib];
 
             for (int k = 0; k < n_neighbors; k++)
             {
-                if (r_abs[k] <= 1e-10)
-                    continue;
-
-                int jtype = jtypes[k];
-
-                double rx_pow = 1.0, ry_pow = 1.0, rz_pow = 1.0;
-                for (int p = 0; p < xpow; p++)
-                    rx_pow *= r_unit[k * 3 + 0];
-                for (int p = 0; p < ypow; p++)
-                    ry_pow *= r_unit[k * 3 + 1];
-                for (int p = 0; p < zpow; p++)
-                    rz_pow *= r_unit[k * 3 + 2];
-
-                double angular = rx_pow * ry_pow * rz_pow;
-
-                for (int i_rb = 0; i_rb < rbs; i_rb++)
-                {
-                    double rb_val = rb_vals[i_rb * n_neighbors + k];
-                    double rb_der = rb_derivs[i_rb * n_neighbors + k];
-
-                    double der0 = r_unit[k * 3 + 0] * angular *
-                                  (rb_der - xyzpow * rb_val / r_abs[k]);
-                    double der1 = r_unit[k * 3 + 1] * angular *
-                                  (rb_der - xyzpow * rb_val / r_abs[k]);
-                    double der2 = r_unit[k * 3 + 2] * angular *
-                                  (rb_der - xyzpow * rb_val / r_abs[k]);
-
-                    if (xpow > 0)
-                    {
-                        double rx_prev = 1.0;
-                        for (int p = 0; p < xpow - 1; p++)
-                            rx_prev *= r_unit[k * 3 + 0];
-                        der0 += rb_val * xpow * rx_prev * ry_pow * rz_pow / r_abs[k];
-                    }
-                    if (ypow > 0)
-                    {
-                        double ry_prev = 1.0;
-                        for (int p = 0; p < ypow - 1; p++)
-                            ry_prev *= r_unit[k * 3 + 1];
-                        der1 += rb_val * rx_pow * ypow * ry_prev * rz_pow / r_abs[k];
-                    }
-                    if (zpow > 0)
-                    {
-                        double rz_prev = 1.0;
-                        for (int p = 0; p < zpow - 1; p++)
-                            rz_prev *= r_unit[k * 3 + 2];
-                        der2 += rb_val * rx_pow * ry_pow * zpow * rz_prev / r_abs[k];
-                    }
-
-                    int base = ((jtype * rbs + i_rb) * n_neighbors + k) * 3;
-                    slice[base + 0] += der0 * v1;
-                    slice[base + 1] += der1 * v1;
-                    slice[base + 2] += der2 * v1;
-                }
+                const double *pk = pows + k * 3 * (max_pow + 1);
+                double px = pk[xpow];
+                double py = pk[(max_pow + 1) + ypow];
+                double pz = pk[2 * (max_pow + 1) + zpow];
+                double angular = px * py * pz;
+                double gx = xpow > 0 ? xpow * pk[xpow - 1] * py * pz : 0.0;
+                double gy = ypow > 0 ? ypow * px * pk[(max_pow + 1) + ypow - 1] * pz : 0.0;
+                double gz = zpow > 0 ? zpow * px * py * pk[2 * (max_pow + 1) + zpow - 1] : 0.0;
+                double wa = w * angular;
+                omega[k] += wa;
+                q[k * 3 + 0] += w * gx - xyzpow * wa * r_unit[k * 3 + 0];
+                q[k * 3 + 1] += w * gy - xyzpow * wa * r_unit[k * 3 + 1];
+                q[k * 3 + 2] += w * gz - xyzpow * wa * r_unit[k * 3 + 2];
+            }
+        }
+        for (int k = 0; k < n_neighbors; k++)
+        {
+            if (r_abs[k] <= 1e-10)
+                continue;
+            double inv_r = 1.0 / r_abs[k];
+            double p0 = omega[k] * r_unit[k * 3 + 0];
+            double p1 = omega[k] * r_unit[k * 3 + 1];
+            double p2 = omega[k] * r_unit[k * 3 + 2];
+            double q0 = q[k * 3 + 0] * inv_r;
+            double q1 = q[k * 3 + 1] * inv_r;
+            double q2 = q[k * 3 + 2] * inv_r;
+            int jtype = jtypes[k];
+            for (int i_rb = 0; i_rb < rbs; i_rb++)
+            {
+                double rb_val = rb_vals[i_rb * n_neighbors + k];
+                double rb_der = rb_derivs[i_rb * n_neighbors + k];
+                int base = ((jtype * rbs + i_rb) * n_neighbors + k) * 3;
+                slice[base + 0] += rb_der * p0 + rb_val * q0;
+                slice[base + 1] += rb_der * p1 + rb_val * q1;
+                slice[base + 2] += rb_der * p2 + rb_val * q2;
             }
         }
 
@@ -611,6 +615,9 @@ static inline void accumulate_dgdcs_dsdcs_fused(
     }
 
     free(slice);
+    free(pows);
+    free(omega);
+    free(q);
     free(mu_group_offsets);
     free(mu_group_members);
 }
