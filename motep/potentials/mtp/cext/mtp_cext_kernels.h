@@ -307,27 +307,23 @@ static inline void contract_moment_jacobians_forward(
     int n_times,
     int n_neighbors)
 {
+    int row = n_neighbors * 3;
+
     for (int i_t = 0; i_t < n_times; i_t++)
     {
         int i1 = alpha_index_times[i_t * 4 + 0];
         int i2 = alpha_index_times[i_t * 4 + 1];
-        int mult = alpha_index_times[i_t * 4 + 2];
+        double mult = (double)alpha_index_times[i_t * 4 + 2];
         int i3 = alpha_index_times[i_t * 4 + 3];
 
-        /* For each neighbor slot k and component xyz */
-        for (int k = 0; k < n_neighbors; k++)
-        {
-            for (int xyz = 0; xyz < 3; xyz++)
-            {
-                int idx_i1 = (i1 * n_neighbors + k) * 3 + xyz;
-                int idx_i2 = (i2 * n_neighbors + k) * 3 + xyz;
-                int idx_i3 = (i3 * n_neighbors + k) * 3 + xyz;
+        double c1 = mult * moments[i2];
+        double c2 = mult * moments[i1];
+        const double *restrict j1 = moment_jacobians + i1 * row;
+        const double *restrict j2 = moment_jacobians + i2 * row;
+        double *restrict j3 = moment_jacobians + i3 * row;
 
-                /* d(m_i3)/d(r) += mult * (m_i1 * d(m_i2)/d(r) + m_i2 * d(m_i1)/d(r)) */
-                moment_jacobians[idx_i3] += mult * (moments[i1] * moment_jacobians[idx_i2] +
-                                                    moments[i2] * moment_jacobians[idx_i1]);
-            }
-        }
+        for (int e = 0; e < row; e++)
+            j3[e] += c1 * j1[e] + c2 * j2[e];
     }
 }
 
