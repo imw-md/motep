@@ -698,17 +698,16 @@ void calc_mag_train_mgrad(
             dgmidmb,
             dgmjdmb);
 
-        /* Only moment_jac_cs is materialized; the large per-neighbor buffers
-         * moment_jac_rc/mic/mjc are skipped (NULL) and folded in by the fused
-         * kernels below. */
+        /* Only moment_jac_cs is materialized; the per-neighbor radial-coeff
+         * Jacobians are folded in by the fused kernels below. */
         double *moment_jac_cs = (double *)calloc(n_basic * species_count * radial_funcs_count * nrb, sizeof(double));
 
-        calc_mag_basic_moments_jac_radial_coeffs(
-            n_neighbors, r_abs, r_unit, basis, dbdrs, dbdmis, dbdmjs,
+        calc_basic_moments_jac_radial_coeffs(
+            n_neighbors, r_abs, r_unit, basis, dbdrs,
             alpha_index_basic, n_basic,
             species_count, jtype_i,
             radial_funcs_count, nrb,
-            moment_jac_cs, NULL, NULL, NULL);
+            moment_jac_cs, NULL);
 
         accumulate_mbd_dvdcs(
             i,
