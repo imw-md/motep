@@ -318,6 +318,14 @@ void calc_mag_train(
     free(phi);
     free(dphi);
 
+    size_t jac_size = (size_t)alpha_moments_count * n_neighbors * 3;
+    size_t cs_size = (size_t)n_basic * species_count * radial_funcs_count * nrb;
+    double *moment_values = (double *)malloc(alpha_moments_count * sizeof(double));
+    double *moment_jac_rs = (double *)malloc(jac_size * sizeof(double));
+    double *dedmb = (double *)malloc(alpha_moments_count * sizeof(double));
+    double *dgdmb = (double *)malloc(jac_size * sizeof(double));
+    double *moment_jac_cs = (double *)malloc(cs_size * sizeof(double));
+
     for (int i = 0; i < n_atoms; i++)
     {
         int itype = itypes[i];
@@ -379,8 +387,8 @@ void calc_mag_train(
                          radial_coeffs, species_count, radial_funcs_count,
                          drf_drs);
 
-        double *moment_values = (double *)calloc(alpha_moments_count, sizeof(double));
-        double *moment_jac_rs = (double *)calloc(alpha_moments_count * n_neighbors * 3, sizeof(double));
+        memset(moment_values, 0, alpha_moments_count * sizeof(double));
+        memset(moment_jac_rs, 0, jac_size * sizeof(double));
 
         calc_basic_moments(
             n_neighbors,
@@ -399,8 +407,8 @@ void calc_mag_train(
 
         contract_moment_jacobians_forward(moment_values, moment_jac_rs, alpha_index_times, n_times, n_neighbors);
 
-        double *dedmb = (double *)calloc(alpha_moments_count, sizeof(double));
-        double *dgdmb = (double *)calloc(alpha_moments_count * n_neighbors * 3, sizeof(double));
+        memset(dedmb, 0, alpha_moments_count * sizeof(double));
+        memset(dgdmb, 0, jac_size * sizeof(double));
 
         compute_dedmb_dgdmb(
             n_neighbors,
@@ -416,7 +424,7 @@ void calc_mag_train(
 
         /* Only moment_jac_cs is materialized; moment_jac_rc (up to 16 MB/atom) is
          * skipped by passing NULL and folded in by accumulate_dgdcs_dsdcs_fused. */
-        double *moment_jac_cs = (double *)calloc(n_basic * species_count * radial_funcs_count * nrb, sizeof(double));
+        memset(moment_jac_cs, 0, cs_size * sizeof(double));
 
         calc_basic_moments_jac_radial_coeffs(
             n_neighbors, r_abs, r_unit, basis, dbdrs,
@@ -460,10 +468,6 @@ void calc_mag_train(
             mbd_dgdcs,
             mbd_dsdcs);
 
-        free(moment_jac_cs);
-        free(dedmb);
-        free(dgdmb);
-
         accumulate_mbd_vatoms(
             i,
             n_atoms,
@@ -495,9 +499,13 @@ void calc_mag_train(
         free(basis);
         free(ms_neighbors);
         free(radial_funcs);
-        free(moment_values);
-        free(moment_jac_rs);
     }
+
+    free(moment_values);
+    free(moment_jac_rs);
+    free(dedmb);
+    free(dgdmb);
+    free(moment_jac_cs);
 }
 
 /* ==========================================================================
@@ -571,6 +579,19 @@ void calc_mag_train_mgrad(
     }
     free(phi);
     free(dphi);
+
+    size_t jac_size = (size_t)alpha_moments_count * n_neighbors * 3;
+    size_t mjac_size = (size_t)alpha_moments_count * n_neighbors;
+    size_t cs_size = (size_t)n_basic * species_count * radial_funcs_count * nrb;
+    double *moment_values = (double *)malloc(alpha_moments_count * sizeof(double));
+    double *moment_jac_rs = (double *)malloc(jac_size * sizeof(double));
+    double *moment_jac_mis = (double *)malloc(mjac_size * sizeof(double));
+    double *moment_jac_mjs = (double *)malloc(mjac_size * sizeof(double));
+    double *dedmb = (double *)malloc(alpha_moments_count * sizeof(double));
+    double *dgdmb = (double *)malloc(jac_size * sizeof(double));
+    double *dgmidmb = (double *)malloc(mjac_size * sizeof(double));
+    double *dgmjdmb = (double *)malloc(mjac_size * sizeof(double));
+    double *moment_jac_cs = (double *)malloc(cs_size * sizeof(double));
 
     for (int i = 0; i < n_atoms; i++)
     {
@@ -648,10 +669,10 @@ void calc_mag_train_mgrad(
                          radial_coeffs, species_count, radial_funcs_count,
                          drf_dmjs);
 
-        double *moment_values = (double *)calloc(alpha_moments_count, sizeof(double));
-        double *moment_jac_rs = (double *)calloc(alpha_moments_count * n_neighbors * 3, sizeof(double));
-        double *moment_jac_mis = (double *)calloc(alpha_moments_count * n_neighbors, sizeof(double));
-        double *moment_jac_mjs = (double *)calloc(alpha_moments_count * n_neighbors, sizeof(double));
+        memset(moment_values, 0, alpha_moments_count * sizeof(double));
+        memset(moment_jac_rs, 0, jac_size * sizeof(double));
+        memset(moment_jac_mis, 0, mjac_size * sizeof(double));
+        memset(moment_jac_mjs, 0, mjac_size * sizeof(double));
 
         calc_mag_basic_moments(
             n_neighbors,
@@ -677,10 +698,10 @@ void calc_mag_train_mgrad(
         contract_mag_moment_jacobians_forward(moment_values, moment_jac_mis, moment_jac_mjs,
                                               alpha_index_times, n_times, n_neighbors);
 
-        double *dedmb = (double *)calloc(alpha_moments_count, sizeof(double));
-        double *dgdmb = (double *)calloc(alpha_moments_count * n_neighbors * 3, sizeof(double));
-        double *dgmidmb = (double *)calloc(alpha_moments_count * n_neighbors, sizeof(double));
-        double *dgmjdmb = (double *)calloc(alpha_moments_count * n_neighbors, sizeof(double));
+        memset(dedmb, 0, alpha_moments_count * sizeof(double));
+        memset(dgdmb, 0, jac_size * sizeof(double));
+        memset(dgmidmb, 0, mjac_size * sizeof(double));
+        memset(dgmjdmb, 0, mjac_size * sizeof(double));
 
         compute_dedmb_dgdmb_dgmdmb(
             n_neighbors,
@@ -700,7 +721,7 @@ void calc_mag_train_mgrad(
 
         /* Only moment_jac_cs is materialized; the per-neighbor radial-coeff
          * Jacobians are folded in by the fused kernels below. */
-        double *moment_jac_cs = (double *)calloc(n_basic * species_count * radial_funcs_count * nrb, sizeof(double));
+        memset(moment_jac_cs, 0, cs_size * sizeof(double));
 
         calc_basic_moments_jac_radial_coeffs(
             n_neighbors, r_abs, r_unit, basis, dbdrs,
@@ -765,12 +786,6 @@ void calc_mag_train_mgrad(
             dgmjdmb,
             mbd_dgmdcs);
 
-        free(moment_jac_cs);
-        free(dedmb);
-        free(dgdmb);
-        free(dgmidmb);
-        free(dgmjdmb);
-
         accumulate_mbd_vatoms(
             i,
             n_atoms,
@@ -813,9 +828,15 @@ void calc_mag_train_mgrad(
         free(basis);
         free(ms_neighbors);
         free(radial_funcs);
-        free(moment_values);
-        free(moment_jac_rs);
-        free(moment_jac_mis);
-        free(moment_jac_mjs);
     }
+
+    free(moment_values);
+    free(moment_jac_rs);
+    free(moment_jac_mis);
+    free(moment_jac_mjs);
+    free(dedmb);
+    free(dgdmb);
+    free(dgmidmb);
+    free(dgmjdmb);
+    free(moment_jac_cs);
 }
