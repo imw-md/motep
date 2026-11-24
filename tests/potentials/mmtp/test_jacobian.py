@@ -118,3 +118,50 @@ def test_jac_forces(
         array_iter[indices] = orig
 
     np.testing.assert_allclose(jac_nmr, jac_anl_coeffs, atol=1e-4)
+
+
+@pytest.mark.parametrize("basis", ["BChebyshev", "RBAnyMagn"])
+@pytest.mark.parametrize("mode", ["train", "train_mgrad"])
+@pytest.mark.parametrize("level", [2, 8])
+@pytest.mark.parametrize("engine", ["cext", "numba"])
+def test_linear_jac_matches_full(
+    engine: str,
+    level: int,
+    mode: str,
+    basis: str,
+    data_path: pathlib.Path,
+) -> None:
+    """``jac(radial=False)`` gives the full pass's results and linear columns."""
+    atoms = make_mag_atoms(engine, level, data_path)
+    mtp_data = atoms.calc.engine.mtp_data
+    mtp_data.magnetic_basis.type = basis
+    mtp_data.optimized = ["moment_coeffs", "species_coeffs", "radial_coeffs"]
+    atoms.calc = MMTP(mtp_data, engine=engine, mode=mode, relax_magmoms=False)
+    engine_obj = atoms.calc.engine
+    mgrad = mode == "train_mgrad"
+
+    def linear_columns() -> list[np.ndarray]:
+        jacs = [
+            engine_obj.jac_energy(atoms, radial=False),
+            engine_obj.jac_forces(atoms, radial=False),
+            engine_obj.jac_stress(atoms, radial=False),
+        ]
+        if mgrad:
+            jacs.append(engine_obj.jac_mgrad(atoms, radial=False))
+        return [j.parameters for j in jacs]
+
+    atoms.calc.compute_jacobian(atoms, mgrad=mgrad)
+    results = {k: np.copy(v) for k, v in atoms.calc.results.items()}
+    full = linear_columns()
+
+    atoms.calc.compute_jacobian(atoms, mgrad=mgrad, radial=False)
+    for key, value in results.items():
+        np.testing.assert_allclose(atoms.calc.results[key], value, rtol=1e-12)
+    for lin, ref in zip(linear_columns(), full, strict=True):
+        np.testing.assert_allclose(lin, ref, rtol=1e-12, atol=1e-14)
+
+    if engine_obj.linear_jac:
+        with pytest.raises(RuntimeError, match="linear-only"):
+            engine_obj.jac_forces(atoms)
+        with pytest.raises(RuntimeError, match="linear-only"):
+            engine_obj.get_rbd()

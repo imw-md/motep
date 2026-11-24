@@ -293,7 +293,8 @@ void calc_mag_train(
     double *mbd_dvdcs,
     double *mbd_dgdcs,
     double *mbd_dsdcs,
-    double *onsite_phi)
+    double *onsite_phi,
+    int radial)
 {
     int rbs = rad_basis_size;
     int mbs = mag_basis_size;
@@ -322,9 +323,9 @@ void calc_mag_train(
     size_t cs_size = (size_t)n_basic * species_count * radial_funcs_count * nrb;
     double *moment_values = (double *)malloc(alpha_moments_count * sizeof(double));
     double *moment_jac_rs = (double *)malloc(jac_size * sizeof(double));
-    double *dedmb = (double *)malloc(alpha_moments_count * sizeof(double));
-    double *dgdmb = (double *)malloc(jac_size * sizeof(double));
-    double *moment_jac_cs = (double *)malloc(cs_size * sizeof(double));
+    double *dedmb = radial ? (double *)malloc(alpha_moments_count * sizeof(double)) : NULL;
+    double *dgdmb = radial ? (double *)malloc(jac_size * sizeof(double)) : NULL;
+    double *moment_jac_cs = radial ? (double *)malloc(cs_size * sizeof(double)) : NULL;
 
     for (int i = 0; i < n_atoms; i++)
     {
@@ -367,12 +368,15 @@ void calc_mag_train(
             NULL,
             NULL);
 
-        store_radial_basis_train(
-            i, itype, n_atoms, n_neighbors, species_count, nrb,
-            jtype_i, js_i,
-            r_abs, r_unit, rs_i,
-            basis, dbdrs,
-            rbd_values, rbd_dqdris, rbd_dqdeps);
+        if (radial)
+        {
+            store_radial_basis_train(
+                i, itype, n_atoms, n_neighbors, species_count, nrb,
+                jtype_i, js_i,
+                r_abs, r_unit, rs_i,
+                basis, dbdrs,
+                rbd_values, rbd_dqdris, rbd_dqdeps);
+        }
 
         double *radial_funcs = (double *)malloc(2 * radial_funcs_count * n_neighbors * sizeof(double));
         double *drf_drs = radial_funcs + radial_funcs_count * n_neighbors;
@@ -407,66 +411,69 @@ void calc_mag_train(
 
         contract_moment_jacobians_forward(moment_values, moment_jac_rs, alpha_index_times, n_times, n_neighbors);
 
-        memset(dedmb, 0, alpha_moments_count * sizeof(double));
-        memset(dgdmb, 0, jac_size * sizeof(double));
+        if (radial)
+        {
+            memset(dedmb, 0, alpha_moments_count * sizeof(double));
+            memset(dgdmb, 0, jac_size * sizeof(double));
 
-        compute_dedmb_dgdmb(
-            n_neighbors,
-            alpha_index_times,
-            n_times,
-            alpha_moment_mapping,
-            n_alpha_scalar,
-            moment_coeffs,
-            moment_values,
-            moment_jac_rs,
-            dedmb,
-            dgdmb);
+            compute_dedmb_dgdmb(
+                n_neighbors,
+                alpha_index_times,
+                n_times,
+                alpha_moment_mapping,
+                n_alpha_scalar,
+                moment_coeffs,
+                moment_values,
+                moment_jac_rs,
+                dedmb,
+                dgdmb);
 
-        /* Only moment_jac_cs is materialized; moment_jac_rc (up to 16 MB/atom) is
-         * skipped by passing NULL and folded in by accumulate_dgdcs_dsdcs_fused. */
-        memset(moment_jac_cs, 0, cs_size * sizeof(double));
+            /* Only moment_jac_cs is materialized; moment_jac_rc is skipped by
+             * passing NULL and folded in by accumulate_dgdcs_dsdcs_fused. */
+            memset(moment_jac_cs, 0, cs_size * sizeof(double));
 
-        calc_basic_moments_jac_radial_coeffs(
-            n_neighbors, r_abs, r_unit, basis, dbdrs,
-            alpha_index_basic, n_basic,
-            species_count, jtype_i,
-            radial_funcs_count, nrb,
-            moment_jac_cs, NULL);
+            calc_basic_moments_jac_radial_coeffs(
+                n_neighbors, r_abs, r_unit, basis, dbdrs,
+                alpha_index_basic, n_basic,
+                species_count, jtype_i,
+                radial_funcs_count, nrb,
+                moment_jac_cs, NULL);
 
-        accumulate_mbd_dvdcs(
-            i,
-            itype,
-            n_atoms,
-            n_basic,
-            species_count,
-            radial_funcs_count,
-            nrb,
-            moment_jac_cs,
-            dedmb,
-            mbd_dvdcs);
+            accumulate_mbd_dvdcs(
+                i,
+                itype,
+                n_atoms,
+                n_basic,
+                species_count,
+                radial_funcs_count,
+                nrb,
+                moment_jac_cs,
+                dedmb,
+                mbd_dvdcs);
 
-        accumulate_dgdcs_dsdcs_fused(
-            i,
-            itype,
-            n_atoms,
-            n_neighbors,
-            js_i,
-            rs_i,
-            r_abs,
-            r_unit,
-            basis,
-            dbdrs,
-            alpha_index_basic,
-            n_basic,
-            species_count,
-            jtype_i,
-            radial_funcs_count,
-            nrb,
-            moment_jac_cs,
-            dedmb,
-            dgdmb,
-            mbd_dgdcs,
-            mbd_dsdcs);
+            accumulate_dgdcs_dsdcs_fused(
+                i,
+                itype,
+                n_atoms,
+                n_neighbors,
+                js_i,
+                rs_i,
+                r_abs,
+                r_unit,
+                basis,
+                dbdrs,
+                alpha_index_basic,
+                n_basic,
+                species_count,
+                jtype_i,
+                radial_funcs_count,
+                nrb,
+                moment_jac_cs,
+                dedmb,
+                dgdmb,
+                mbd_dgdcs,
+                mbd_dsdcs);
+        }
 
         accumulate_mbd_vatoms(
             i,
@@ -552,7 +559,8 @@ void calc_mag_train_mgrad(
     double *mbd_dsdcs,
     double *onsite_phi,
     double *onsite_dphi,
-    double *onsite_mgrad)
+    double *onsite_mgrad,
+    int radial)
 {
     int rbs = rad_basis_size;
     int mbs = mag_basis_size;
@@ -587,11 +595,15 @@ void calc_mag_train_mgrad(
     double *moment_jac_rs = (double *)malloc(jac_size * sizeof(double));
     double *moment_jac_mis = (double *)malloc(mjac_size * sizeof(double));
     double *moment_jac_mjs = (double *)malloc(mjac_size * sizeof(double));
-    double *dedmb = (double *)malloc(alpha_moments_count * sizeof(double));
-    double *dgdmb = (double *)malloc(jac_size * sizeof(double));
-    double *dgmidmb = (double *)malloc(mjac_size * sizeof(double));
-    double *dgmjdmb = (double *)malloc(mjac_size * sizeof(double));
-    double *moment_jac_cs = (double *)malloc(cs_size * sizeof(double));
+    double *dedmb = NULL, *dgdmb = NULL, *dgmidmb = NULL, *dgmjdmb = NULL, *moment_jac_cs = NULL;
+    if (radial)
+    {
+        dedmb = (double *)malloc(alpha_moments_count * sizeof(double));
+        dgdmb = (double *)malloc(jac_size * sizeof(double));
+        dgmidmb = (double *)malloc(mjac_size * sizeof(double));
+        dgmjdmb = (double *)malloc(mjac_size * sizeof(double));
+        moment_jac_cs = (double *)malloc(cs_size * sizeof(double));
+    }
 
     for (int i = 0; i < n_atoms; i++)
     {
@@ -636,13 +648,16 @@ void calc_mag_train_mgrad(
             dbdmis,
             dbdmjs);
 
-        store_mag_radial_basis_train(
-            i, itype, n_atoms, n_neighbors, species_count, nrb,
-            jtype_i, js_i,
-            r_abs, r_unit, rs_i,
-            basis, dbdrs,
-            dbdmis, dbdmjs,
-            rbd_values, rbd_dqdris, rbd_dqdmis, rbd_dqdeps);
+        if (radial)
+        {
+            store_mag_radial_basis_train(
+                i, itype, n_atoms, n_neighbors, species_count, nrb,
+                jtype_i, js_i,
+                r_abs, r_unit, rs_i,
+                basis, dbdrs,
+                dbdmis, dbdmjs,
+                rbd_values, rbd_dqdris, rbd_dqdmis, rbd_dqdeps);
+        }
 
         double *radial_funcs = (double *)malloc(4 * radial_funcs_count * n_neighbors * sizeof(double));
         double *drf_drs = radial_funcs + radial_funcs_count * n_neighbors;
@@ -698,93 +713,96 @@ void calc_mag_train_mgrad(
         contract_mag_moment_jacobians_forward(moment_values, moment_jac_mis, moment_jac_mjs,
                                               alpha_index_times, n_times, n_neighbors);
 
-        memset(dedmb, 0, alpha_moments_count * sizeof(double));
-        memset(dgdmb, 0, jac_size * sizeof(double));
-        memset(dgmidmb, 0, mjac_size * sizeof(double));
-        memset(dgmjdmb, 0, mjac_size * sizeof(double));
+        if (radial)
+        {
+            memset(dedmb, 0, alpha_moments_count * sizeof(double));
+            memset(dgdmb, 0, jac_size * sizeof(double));
+            memset(dgmidmb, 0, mjac_size * sizeof(double));
+            memset(dgmjdmb, 0, mjac_size * sizeof(double));
 
-        compute_dedmb_dgdmb_dgmdmb(
-            n_neighbors,
-            alpha_index_times,
-            n_times,
-            alpha_moment_mapping,
-            n_alpha_scalar,
-            moment_coeffs,
-            moment_values,
-            moment_jac_rs,
-            moment_jac_mis,
-            moment_jac_mjs,
-            dedmb,
-            dgdmb,
-            dgmidmb,
-            dgmjdmb);
+            compute_dedmb_dgdmb_dgmdmb(
+                n_neighbors,
+                alpha_index_times,
+                n_times,
+                alpha_moment_mapping,
+                n_alpha_scalar,
+                moment_coeffs,
+                moment_values,
+                moment_jac_rs,
+                moment_jac_mis,
+                moment_jac_mjs,
+                dedmb,
+                dgdmb,
+                dgmidmb,
+                dgmjdmb);
 
-        /* Only moment_jac_cs is materialized; the per-neighbor radial-coeff
-         * Jacobians are folded in by the fused kernels below. */
-        memset(moment_jac_cs, 0, cs_size * sizeof(double));
+            /* Only moment_jac_cs is materialized; the per-neighbor radial-coeff
+             * Jacobians are folded in by the fused kernels below. */
+            memset(moment_jac_cs, 0, cs_size * sizeof(double));
 
-        calc_basic_moments_jac_radial_coeffs(
-            n_neighbors, r_abs, r_unit, basis, dbdrs,
-            alpha_index_basic, n_basic,
-            species_count, jtype_i,
-            radial_funcs_count, nrb,
-            moment_jac_cs, NULL);
+            calc_basic_moments_jac_radial_coeffs(
+                n_neighbors, r_abs, r_unit, basis, dbdrs,
+                alpha_index_basic, n_basic,
+                species_count, jtype_i,
+                radial_funcs_count, nrb,
+                moment_jac_cs, NULL);
 
-        accumulate_mbd_dvdcs(
-            i,
-            itype,
-            n_atoms,
-            n_basic,
-            species_count,
-            radial_funcs_count,
-            nrb,
-            moment_jac_cs,
-            dedmb,
-            mbd_dvdcs);
+            accumulate_mbd_dvdcs(
+                i,
+                itype,
+                n_atoms,
+                n_basic,
+                species_count,
+                radial_funcs_count,
+                nrb,
+                moment_jac_cs,
+                dedmb,
+                mbd_dvdcs);
 
-        accumulate_dgdcs_dsdcs_fused(
-            i,
-            itype,
-            n_atoms,
-            n_neighbors,
-            js_i,
-            rs_i,
-            r_abs,
-            r_unit,
-            basis,
-            dbdrs,
-            alpha_index_basic,
-            n_basic,
-            species_count,
-            jtype_i,
-            radial_funcs_count,
-            nrb,
-            moment_jac_cs,
-            dedmb,
-            dgdmb,
-            mbd_dgdcs,
-            mbd_dsdcs);
+            accumulate_dgdcs_dsdcs_fused(
+                i,
+                itype,
+                n_atoms,
+                n_neighbors,
+                js_i,
+                rs_i,
+                r_abs,
+                r_unit,
+                basis,
+                dbdrs,
+                alpha_index_basic,
+                n_basic,
+                species_count,
+                jtype_i,
+                radial_funcs_count,
+                nrb,
+                moment_jac_cs,
+                dedmb,
+                dgdmb,
+                mbd_dgdcs,
+                mbd_dsdcs);
 
-        accumulate_dgmdcs_fused(
-            i,
-            itype,
-            n_atoms,
-            n_neighbors,
-            js_i,
-            r_unit,
-            dbdmis,
-            dbdmjs,
-            alpha_index_basic,
-            n_basic,
-            species_count,
-            jtype_i,
-            radial_funcs_count,
-            nrb,
-            moment_jac_cs,
-            dedmb,
-            dgmidmb,
-            dgmjdmb,
-            mbd_dgmdcs);
+            accumulate_dgmdcs_fused(
+                i,
+                itype,
+                n_atoms,
+                n_neighbors,
+                js_i,
+                r_unit,
+                dbdmis,
+                dbdmjs,
+                alpha_index_basic,
+                n_basic,
+                species_count,
+                jtype_i,
+                radial_funcs_count,
+                nrb,
+                moment_jac_cs,
+                dedmb,
+                dgmidmb,
+                dgmjdmb,
+                mbd_dgmdcs);
+        }
 
         accumulate_mbd_vatoms(
             i,
