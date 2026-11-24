@@ -381,7 +381,40 @@ static inline void contract_mag_moment_jacobians_forward(
 }
 
 /* ==========================================================================
- * Helper: Compute dedmb, dgdmb and magnetic derivatives dgmidmb/dgmjdmb
+ * Helper: one reverse-sweep term of d(dE/dx)/dm_b for a row of Jacobian
+ * entries: g1 += e3 * j2 + m2 * g3, g2 += e3 * j1 + m1 * g3.
+ * ========================================================================== */
+static inline void reverse_sweep_row(
+    double *g, const double *jac, int row,
+    int i1, int i2, int i3,
+    double e3, double m1, double m2)
+{
+    const double *restrict g3 = g + i3 * row;
+    const double *restrict j1 = jac + i1 * row;
+    const double *restrict j2 = jac + i2 * row;
+
+    if (i1 == i2)
+    {
+        double *restrict g1 = g + i1 * row;
+        for (int e = 0; e < row; e++)
+            g1[e] += 2.0 * (e3 * j2[e] + m2 * g3[e]);
+    }
+    else
+    {
+        double *restrict g1 = g + i1 * row;
+        double *restrict g2 = g + i2 * row;
+        for (int e = 0; e < row; e++)
+        {
+            double a = g3[e];
+            g1[e] += e3 * j2[e] + m2 * a;
+            g2[e] += e3 * j1[e] + m1 * a;
+        }
+    }
+}
+
+/* ==========================================================================
+ * Helper: Compute dedmb, dgdmb and magnetic derivatives dgmidmb/dgmjdmb in a
+ * single reverse sweep (see compute_dedmb_dgdmb).
  * ========================================================================== */
 static inline void compute_dedmb_dgdmb_dgmdmb(
     int n_neighbors,
@@ -408,59 +441,19 @@ static inline void compute_dedmb_dgdmb_dgmdmb(
     {
         int i1 = alpha_index_times[it * 4 + 0];
         int i2 = alpha_index_times[it * 4 + 1];
-        int mult = alpha_index_times[it * 4 + 2];
+        double mult = (double)alpha_index_times[it * 4 + 2];
         int i3 = alpha_index_times[it * 4 + 3];
 
-        dedmb[i1] += mult * dedmb[i3] * moment_values[i2];
-        dedmb[i2] += mult * dedmb[i3] * moment_values[i1];
-    }
+        double e3 = mult * dedmb[i3];
+        double m1 = mult * moment_values[i1];
+        double m2 = mult * moment_values[i2];
 
-    for (int it = 0; it < n_times; it++)
-    {
-        int i1 = alpha_index_times[it * 4 + 0];
-        int i2 = alpha_index_times[it * 4 + 1];
-        int mult = alpha_index_times[it * 4 + 2];
-        int i3 = alpha_index_times[it * 4 + 3];
+        dedmb[i1] += e3 * moment_values[i2];
+        dedmb[i2] += e3 * moment_values[i1];
 
-        for (int j = 0; j < n_neighbors; j++)
-        {
-            dgmidmb[i1 * n_neighbors + j] += mult * dedmb[i3] * moment_jac_mis[i2 * n_neighbors + j];
-            dgmidmb[i2 * n_neighbors + j] += mult * dedmb[i3] * moment_jac_mis[i1 * n_neighbors + j];
-            dgmjdmb[i1 * n_neighbors + j] += mult * dedmb[i3] * moment_jac_mjs[i2 * n_neighbors + j];
-            dgmjdmb[i2 * n_neighbors + j] += mult * dedmb[i3] * moment_jac_mjs[i1 * n_neighbors + j];
-
-            int base_i1 = (i1 * n_neighbors + j) * 3;
-            int base_i2 = (i2 * n_neighbors + j) * 3;
-            for (int ixyz = 0; ixyz < 3; ixyz++)
-            {
-                dgdmb[base_i1 + ixyz] += mult * dedmb[i3] * moment_jac_rs[base_i2 + ixyz];
-                dgdmb[base_i2 + ixyz] += mult * dedmb[i3] * moment_jac_rs[base_i1 + ixyz];
-            }
-        }
-    }
-
-    for (int it = n_times - 1; it >= 0; it--)
-    {
-        int i1 = alpha_index_times[it * 4 + 0];
-        int i2 = alpha_index_times[it * 4 + 1];
-        int mult = alpha_index_times[it * 4 + 2];
-        int i3 = alpha_index_times[it * 4 + 3];
-
-        for (int j = 0; j < n_neighbors; j++)
-        {
-            dgmidmb[i1 * n_neighbors + j] += mult * dgmidmb[i3 * n_neighbors + j] * moment_values[i2];
-            dgmidmb[i2 * n_neighbors + j] += mult * dgmidmb[i3 * n_neighbors + j] * moment_values[i1];
-            dgmjdmb[i1 * n_neighbors + j] += mult * dgmjdmb[i3 * n_neighbors + j] * moment_values[i2];
-            dgmjdmb[i2 * n_neighbors + j] += mult * dgmjdmb[i3 * n_neighbors + j] * moment_values[i1];
-
-            int base_i1 = (i1 * n_neighbors + j) * 3;
-            int base_i2 = (i2 * n_neighbors + j) * 3;
-            for (int ixyz = 0; ixyz < 3; ixyz++)
-            {
-                dgdmb[base_i1 + ixyz] += mult * dgdmb[(i3 * n_neighbors + j) * 3 + ixyz] * moment_values[i2];
-                dgdmb[base_i2 + ixyz] += mult * dgdmb[(i3 * n_neighbors + j) * 3 + ixyz] * moment_values[i1];
-            }
-        }
+        reverse_sweep_row(dgdmb, moment_jac_rs, n_neighbors * 3, i1, i2, i3, e3, m1, m2);
+        reverse_sweep_row(dgmidmb, moment_jac_mis, n_neighbors, i1, i2, i3, e3, m1, m2);
+        reverse_sweep_row(dgmjdmb, moment_jac_mjs, n_neighbors, i1, i2, i3, e3, m1, m2);
     }
 }
 
