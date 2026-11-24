@@ -542,6 +542,7 @@ static inline void accumulate_dgmdcs_fused(
     int slice_size = species_count * nrb * n_neighbors;
     double *tmp_i = (double *)malloc(slice_size * sizeof(double));
     double *tmp_j = (double *)malloc(slice_size * sizeof(double));
+    double *omega = (double *)malloc(n_neighbors * sizeof(double));
 
     for (int mu = 0; mu < rfc; mu++)
     {
@@ -553,22 +554,19 @@ static inline void accumulate_dgmdcs_fused(
         memset(tmp_i, 0, slice_size * sizeof(double));
         memset(tmp_j, 0, slice_size * sizeof(double));
 
-        /* Term A: (drb_dm{i,j} * angular) * dedmb[i_aib] -> tmp. */
+        /* Term A: drb_dm{i,j}[rb,k] * sum_i_aib dedmb[i_aib] * angular[i_aib,k];
+         * the angular weight does not depend on rb, so it is folded first. */
+        memset(omega, 0, n_neighbors * sizeof(double));
         for (int idx = g_start; idx < g_end; idx++)
         {
             int i_aib = mu_group_members[idx];
-            double v1 = dedmb[i_aib];
-            if (v1 == 0.0)
-                continue;
-
+            double w = dedmb[i_aib];
             int xpow = alpha_index_basic[i_aib * 4 + 1];
             int ypow = alpha_index_basic[i_aib * 4 + 2];
             int zpow = alpha_index_basic[i_aib * 4 + 3];
 
             for (int k = 0; k < n_neighbors; k++)
             {
-                int jtype = jtypes[k];
-
                 double rx_pow = 1.0, ry_pow = 1.0, rz_pow = 1.0;
                 for (int p = 0; p < xpow; p++)
                     rx_pow *= r_unit[k * 3 + 0];
@@ -577,14 +575,18 @@ static inline void accumulate_dgmdcs_fused(
                 for (int p = 0; p < zpow; p++)
                     rz_pow *= r_unit[k * 3 + 2];
 
-                double angular = rx_pow * ry_pow * rz_pow;
-
-                for (int i_rb = 0; i_rb < nrb; i_rb++)
-                {
-                    int base = (jtype * nrb + i_rb) * n_neighbors + k;
-                    tmp_i[base] += drb_dmis[i_rb * n_neighbors + k] * angular * v1;
-                    tmp_j[base] += drb_dmjs[i_rb * n_neighbors + k] * angular * v1;
-                }
+                omega[k] += w * (rx_pow * ry_pow * rz_pow);
+            }
+        }
+        for (int k = 0; k < n_neighbors; k++)
+        {
+            int jtype = jtypes[k];
+            double om = omega[k];
+            for (int i_rb = 0; i_rb < nrb; i_rb++)
+            {
+                int base = (jtype * nrb + i_rb) * n_neighbors + k;
+                tmp_i[base] += drb_dmis[i_rb * n_neighbors + k] * om;
+                tmp_j[base] += drb_dmjs[i_rb * n_neighbors + k] * om;
             }
         }
 
@@ -636,6 +638,7 @@ static inline void accumulate_dgmdcs_fused(
 
     free(tmp_i);
     free(tmp_j);
+    free(omega);
     free(mu_group_offsets);
     free(mu_group_members);
 }
