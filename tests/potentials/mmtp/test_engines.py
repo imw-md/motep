@@ -4,6 +4,7 @@ Tests to ensure that cext and numba implementations produce consistent results
 for energies, forces, stress, and magnetic gradients.
 """
 
+import logging
 import pathlib
 
 import numpy as np
@@ -63,6 +64,32 @@ class TestCollinearMagmoms:
         magmoms_2d[:, 2] = 1.0
         with pytest.raises(ValueError, match="Non-collinear"):
             _evaluate(engine, atoms, magmoms=magmoms_2d)
+
+
+def test_warning_if_magmoms_outside_magnetic_basis(
+    data_path: pathlib.Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Warn once per new extreme, counted anew after the magnetic basis changes."""
+    path = data_path / "original/mag"
+    mtp_data = read_mmtp(path / "02.mmtp")
+    engine = CExtMagMTPEngine(mtp_data)
+    atoms = read_cfg(path / "mag.cfg", index=-1)
+    hi = float(np.max(mtp_data.magnetic_basis.max))
+    magmoms = np.zeros(len(atoms))
+    with caplog.at_level(logging.WARNING):
+        engine.efs(atoms, magmoms)
+        assert "outside the magnetic basis" not in caplog.text
+        magmoms[0] = 1.5 * hi
+        engine.efs(atoms, magmoms)
+        engine.efs(atoms, magmoms)
+        assert caplog.text.count("outside the magnetic basis") == 1
+        magmoms[0] = 2.0 * hi
+        engine.efs(atoms, magmoms)
+        assert caplog.text.count("outside the magnetic basis") == 2
+        engine.mtp_data.magnetic_basis.max = 1.8 * hi
+        engine.efs(atoms, magmoms)
+        assert caplog.text.count("outside the magnetic basis") == 3
 
 
 @pytest.mark.parametrize("alias", ["Chebyshev", "RBAnyMagn"])
