@@ -13,6 +13,7 @@ from motep.potentials.mtp.base import (
     MomentBasisData,
     RadialBasisData,
 )
+from motep.potentials.mtp.data import get_types
 
 from .data import MagMTPData
 
@@ -69,6 +70,8 @@ class MagMomentBasisData(MagModeBase, MomentBasisData):
     """Data related to the moment basis."""
 
     dgmdcs: npt.NDArray[np.float64] | None = None
+    onsite_phi: npt.NDArray[np.float64] | None = None
+    onsite_dphi: npt.NDArray[np.float64] | None = None
 
     def initialize(self, natoms: int, mtp_data: MagMTPData) -> None:
         """Initialize moment basis properties."""
@@ -76,6 +79,7 @@ class MagMomentBasisData(MagModeBase, MomentBasisData):
         rfc = mtp_data.radial_funcs_count
         nrb = mtp_data.radial_basis.size * mtp_data.magnetic_basis.size**2
         asm = mtp_data.alpha_scalar_moments
+        obs = mtp_data.onsite_basis.size
 
         self.vatoms = np.full((asm, natoms), np.nan)
         if "train" in self.mode:
@@ -84,10 +88,12 @@ class MagMomentBasisData(MagModeBase, MomentBasisData):
             self.dvdcs = np.full((spc, spc, rfc, nrb, natoms), np.nan)
             self.dgdcs = np.full((spc, spc, rfc, nrb, natoms, 3), np.nan)
             self.dsdcs = np.full((spc, spc, rfc, nrb, 3, 3), np.nan)
+            self.onsite_phi = np.full((natoms, obs), np.nan)
 
         if self.mode == "train_mgrad":
             self.dbdmis = np.full((asm, natoms), np.nan)
             self.dgmdcs = np.full((spc, spc, rfc, nrb, natoms), np.nan)
+            self.onsite_dphi = np.full((natoms, obs), np.nan)
 
     def clean(self, *, jac: bool = True, mgrad: bool = True) -> None:
         """Clean up moment basis properties."""
@@ -139,6 +145,19 @@ class MagRadialBasisData(MagModeBase, RadialBasisData):
 class MagEngineBase(MagModeBase, EngineBase):
     """Engine to compute an MTP."""
 
+    _MAG_BASIS_TYPE_MAP: ClassVar[dict[str, np.int32]] = {
+        "Chebyshev": np.int32(0),
+        "BChebyshev": np.int32(0),
+        "ChebyshevEven": np.int32(2),
+        "BChebyshevEven": np.int32(2),
+    }
+
+    def _mag_basis_type_int(self, basis_type: str) -> np.int32:
+        """Return the integer selector for the given magnetic basis type."""
+        if basis_type not in self._MAG_BASIS_TYPE_MAP:
+            raise NotImplementedError(basis_type)
+        return self._MAG_BASIS_TYPE_MAP[basis_type]
+
     def __init__(
         self,
         mtp_data: MagMTPData,
@@ -172,6 +191,9 @@ class MagEngineBase(MagModeBase, EngineBase):
         self.static_geometry = static_geometry
         self._jac_valid = False
         self._mgrad_valid = False
+
+        # Validate basis type is supported
+        self._mag_basis_type_int(self.mtp_data.magnetic_basis.type)
 
         # moment basis data
         self.mbd = MagMomentBasisData(mode=mode)
@@ -279,6 +301,62 @@ class MagEngineBase(MagModeBase, EngineBase):
         self._mgrad_valid = jac and mgrad
         return self.results
 
+    def jac_energy(self, atoms: Atoms, *, radial: bool = True) -> Jacobian:
+        """Calculate the Jacobian of the energy with respect to the MTP parameters."""
+        optimized = self._jac_optimized(radial=radial, linear_needs_jac=False)
+        spc = self.mtp_data.species_count
+        obs = self.mtp_data.onsite_basis.size
+        itypes = get_types(atoms, self.mtp_data.species)
+
+        dedsc = np.zeros((spc, obs))
+        for i, itype in enumerate(itypes):
+            dedsc[itype] += self.mbd.onsite_phi[i]
+
+        return Jacobian(
+            scaling=0.0,
+            moment_coeffs=self.mbd.values.copy(),
+            species_coeffs=dedsc.ravel(),
+            radial_coeffs=self.mbd.dedcs.copy() if radial else None,
+            optimized=optimized,
+        )
+
+    def jac_forces(self, atoms: Atoms, *, radial: bool = True) -> Jacobian:
+        """Calculate the Jacobian of the forces with respect to the MTP parameters.
+
+        `jac.parameters` have the shape of `(nparams, natoms, 3)`.
+
+        """
+        optimized = self._jac_optimized(radial=radial, linear_needs_jac=True)
+        spc = self.mtp_data.species_count
+        obs = self.mtp_data.onsite_basis.size
+        number_of_atoms = len(atoms)
+
+        return Jacobian(
+            scaling=np.zeros((1, number_of_atoms, 3)),
+            moment_coeffs=self.mbd.dbdris * -1.0,
+            species_coeffs=np.zeros((spc * obs, number_of_atoms, 3)),
+            radial_coeffs=self.mbd.dgdcs * -1.0 if radial else None,
+            optimized=optimized,
+        )
+
+    def jac_stress(self, atoms: Atoms, *, radial: bool = True) -> Jacobian:
+        """Calculate the Jacobian of the stress with respect to the MTP parameters.
+
+        `jac.parameters` have the shape of `(nparams, 3, 3)`.
+
+        """
+        optimized = self._jac_optimized(radial=radial, linear_needs_jac=True)
+        spc = self.mtp_data.species_count
+        obs = self.mtp_data.onsite_basis.size
+
+        return Jacobian(
+            scaling=np.zeros((1, 3, 3)),
+            moment_coeffs=self.mbd.dbdeps.copy(),
+            species_coeffs=np.zeros((spc * obs, 3, 3)),
+            radial_coeffs=self.mbd.dsdcs.copy() if radial else None,
+            optimized=optimized,
+        )
+
     def jac_mgrad(self, atoms: Atoms, *, radial: bool = True) -> Jacobian:
         """Calculate the Jacobian of the magnetic gradient with respect to parameters.
 
@@ -288,16 +366,21 @@ class MagEngineBase(MagModeBase, EngineBase):
         optimized = self._jac_optimized(radial=radial, linear_needs_jac=True)
         self._require_mgrad()
         spc = self.mtp_data.species_count
+        obs = self.mtp_data.onsite_basis.size
         number_of_atoms = len(atoms)
+        itypes = get_types(atoms, self.mtp_data.species)
 
-        jac = Jacobian(
+        dmgdsc = np.zeros((spc, obs, number_of_atoms))
+        for i, itype in enumerate(itypes):
+            dmgdsc[itype, :, i] = self.mbd.onsite_dphi[i]
+
+        return Jacobian(
             scaling=np.zeros((1, number_of_atoms)),
             moment_coeffs=self.mbd.dbdmis,
-            species_coeffs=np.zeros((spc, number_of_atoms)),
+            species_coeffs=dmgdsc.reshape(spc * obs, number_of_atoms),
             radial_coeffs=self.mbd.dgmdcs if radial else None,
             optimized=optimized,
-        )  # placeholder of the Jacobian with respect to the parameters
-        return jac
+        )
 
     def relax_magnetic_moments(
         self,
@@ -338,7 +421,14 @@ class MagEngineBase(MagModeBase, EngineBase):
 
         min_mag = mtp_data.magnetic_basis.min
         max_mag = mtp_data.magnetic_basis.max
-        bounds = Bounds(np.full((len(atoms)), min_mag), np.full((len(atoms)), max_mag))
+        if np.ndim(max_mag) > 0:
+            itypes = get_types(atoms, mtp_data.species)
+            lb = min_mag[itypes]
+            ub = max_mag[itypes]
+        else:
+            lb = np.full(len(atoms), min_mag)
+            ub = np.full(len(atoms), max_mag)
+        bounds = Bounds(lb, ub)
         result = minimize(
             objective_and_grad,
             magmoms_init,

@@ -54,7 +54,6 @@ class LLSOptimizerBase(ParallelOptimizerBase):
     def _calc_matrix_species_coeffs(self) -> np.ndarray:
         loss = self.loss
         images = loss.images
-        species = loss.mtp_data.species
         setting = loss.setting
         tmp = []
         if "energy" in self.minimized:
@@ -62,35 +61,48 @@ class LLSOptimizerBase(ParallelOptimizerBase):
             tmp.append(np.sqrt(setting.energy_weight) * v)
         # `species_coeffs` do not affect forces and stresses,
         # and therefore the corresponding sub-mattrices should be zero-filled.
+        nsc = loss.mtp_data.species_coeffs.size
         if "forces" in self.minimized:
             idcs_frc = self.loss.loss_forces.idcs_frc
             nforces = sum(images[i].calc.targets["forces"].size for i in idcs_frc)
-            shape = (nforces, len(species))
+            shape = (nforces, nsc)
             tmp.append(np.zeros(shape))
         if "stress" in self.minimized:
             idcs_str = self.loss.loss_stress.idcs_str
-            shape = (9 * idcs_str.size, len(species))
+            shape = (9 * idcs_str.size, nsc)
             tmp.append(np.zeros(shape))
         if "mgrad" in self.minimized:
             idcs_mgd = self.loss.loss_mgrad.idcs_mgd
             nmmg = sum(images[i].calc.targets["mgrad"].size for i in idcs_mgd)
-            shape = (nmmg, len(species))
+            shape = (nmmg, nsc)
             tmp.append(np.zeros(shape))
         return np.vstack(tmp)
 
     def _calc_matrix_energies_species_coeffs(self) -> np.ndarray:
-        loss = self.loss
-        species = loss.mtp_data.species
-        images = loss.images
-        counts = np.full((len(images), len(species)), np.nan)
+        species = self.loss.mtp_data.species
+        species_coeffs = self.loss.mtp_data.species_coeffs
+        images = self.loss.images
+        sc_shape = species_coeffs.shape  # (spc,) or (spc, obs)
+        nsc = species_coeffs.size
+        matrix = np.zeros((len(images), nsc))
         for i, atoms in enumerate(images):
-            for j, s in enumerate(species):
-                counts[i, j] = list(atoms.numbers).count(s)
+            engine = atoms.calc.engine
+            if len(sc_shape) > 1:
+                # MMTP: sum phi_k(m_i) per species — stored in mbd.onsite_phi (natoms, obs)
+                itypes = get_types(atoms, species)
+                dedsc = np.zeros(sc_shape)
+                for atom_i, itype in enumerate(itypes):
+                    dedsc[itype] += engine.mbd.onsite_phi[atom_i]
+                matrix[i] = dedsc.ravel()
+            else:
+                # MTP: phi_0 = 1, so dE/dc_s = count of species s
+                for j, s in enumerate(species):
+                    matrix[i, j] = list(atoms.numbers).count(s)
         if self.loss.setting.energy_per_atom:
-            counts *= self.loss.loss_energy.inverse_numbers_of_atoms[:, None]
+            matrix *= self.loss.loss_energy.inverse_numbers_of_atoms[:, None]
         if self.loss.setting.energy_per_conf:
-            counts /= sqrt(len(images))
-        return counts
+            matrix /= sqrt(len(images))
+        return matrix
 
     def _calc_vector(self) -> np.ndarray:
         """Calculate the vector for linear least squares (LLS).
@@ -131,10 +143,20 @@ class LLSOptimizerBase(ParallelOptimizerBase):
 
         energies = self._calc_target_energies()
         if "species_coeffs" not in self.optimized:
-            iterable = (
-                np.add.reduce(mtp_data.species_coeffs[get_types(atoms, species)])
-                for atoms in images
-            )
+            sc = mtp_data.species_coeffs
+            if sc.ndim == 1:
+                # MTP: phi_0 = 1, contribution is sum_i c_{s(i)}
+                iterable = (
+                    np.add.reduce(sc[get_types(atoms, species)]) for atoms in images
+                )
+            else:
+                # MMTP: contribution is sum_i sum_k c_{s(i),k} * phi_k(m_i)
+                iterable = (
+                    np.sum(
+                        sc[get_types(atoms, species)] * atoms.calc.engine.mbd.onsite_phi
+                    )
+                    for atoms in images
+                )
             energies -= np.fromiter(iterable, dtype=float, count=len(images))
         if self.loss.setting.energy_per_atom:
             energies *= self.loss.loss_energy.inverse_numbers_of_atoms
@@ -313,9 +335,10 @@ class LLSOptimizer(LLSOptimizerBase):
     def _update_parameters(self, coeffs: np.ndarray) -> np.ndarray:
         mtp_data = self.loss.mtp_data
         asm = mtp_data.alpha_scalar_moments
+        sc_shape = mtp_data.species_coeffs.shape
         mtp_data.moment_coeffs = coeffs[:asm]
         if "species_coeffs" in self.optimized:
-            mtp_data.species_coeffs = coeffs[asm:]
+            mtp_data.species_coeffs = coeffs[asm:].reshape(sc_shape)
 
         return mtp_data.parameters
 

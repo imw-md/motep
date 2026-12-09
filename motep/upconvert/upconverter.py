@@ -28,7 +28,9 @@ def _init(src: MTPData, dst: MTPData) -> None:
     rbs = dst.radial_basis.size
     nrb = rbs * dst.magnetic_basis.size**2 if hasattr(dst, "magnetic_basis") else rbs
     dst.radial_coeffs = np.zeros((spc, spc, rfc, nrb))
-    dst.species_coeffs = np.zeros(dst.species_count)
+    obs = dst.onsite_basis.size if hasattr(dst, "onsite_basis") else 1
+    sc_shape = (dst.species_count,) if obs == 1 else (dst.species_count, obs)
+    dst.species_coeffs = np.zeros(sc_shape)
     dst.moment_coeffs = np.zeros(dst.alpha_scalar_moments)
 
 
@@ -53,7 +55,7 @@ def _copy_radial_coeffs(src: MTPData, dst: MTPData) -> None:
 
 
 def _copy_species_coeffs(src: MTPData, dst: MTPData) -> None:
-    dst.species_coeffs[: src.species_count] = src.species_coeffs
+    dst.species_coeffs[: src.species_count] = src.species_coeffs[: src.species_count]
 
 
 def _copy_moment_coeffs(src: MTPData, dst: MTPData) -> None:
