@@ -9,6 +9,7 @@ from ase import Atoms
 
 from motep.io.mlip.cfg import read_cfg
 from motep.io.mlip.mtp import read_mmtp, read_mtp
+from motep.calculator import MTP
 from motep.loss import ErrorPrinter, LossFunction, LossSetting
 from motep.optimizers.lls import LLSOptimizer
 from motep.parallel import world
@@ -379,6 +380,84 @@ def test_mmtp(
     f_2 = loss(mtp_data.parameters)
 
     assert f_2 <= f_1
+
+
+@pytest.mark.parametrize("engine", ["cext", "numba"])
+@pytest.mark.parametrize("level", [4, 6, 8, 10])
+@pytest.mark.parametrize(
+    "optimized",
+    [["moment_coeffs"], ["moment_coeffs", "species_coeffs"]],
+)
+def test_mmtp_mgrad(
+    engine: str,
+    level: int,
+    optimized: list[str],
+    data_path: pathlib.Path,
+) -> None:
+    """Test `LLSOptimizer` when magnetic-moment gradients are in the loss.
+
+    The magnetic-moment gradient model is
+    ``mgrad = moment_coeffs @ dbdmis + onsite_mgrad(species_coeffs)``
+    (with a positive sign, unlike forces).  We generate self-consistent ``mgrad``
+    targets from a known potential, perturb the coefficients, and require that LLS
+    recovers a (near-)exact fit when ``mgrad`` alone is minimized.
+    """
+    path = data_path / "original/mag"
+    mtp_path = path / f"{level:02d}.mmtp"
+    if not mtp_path.exists():
+        pytest.skip(f"Data file {mtp_path} not found")
+
+    mtp_data = read_mmtp(mtp_path)
+    images = read_cfg(path / "mag.cfg", index=":")
+
+    rng = np.random.default_rng(42)
+    mtp_data.optimized = ["moment_coeffs", "species_coeffs"]
+    mtp_data.initialize(rng=rng)
+
+    # Generate self-consistent `mgrad` targets from the known potential so that an
+    # exact solution exists.
+    for atoms in images:
+        calc = MTP(mtp_data, engine=engine, mode="train_mgrad")
+        atoms.calc = calc
+        calc.calculate(atoms)
+        atoms.calc.results["mgrad"] = np.array(calc.results["mgrad"], copy=True)
+        atoms.calc.results["energy"] = float(calc.results["energy"])
+        atoms.calc.results["forces"] = np.array(calc.results["forces"], copy=True)
+
+    # Isolate the `mgrad` contribution in the loss.
+    setting = LossSetting(
+        energy_weight=0.0,
+        forces_weight=0.0,
+        stress_weight=0.0,
+        mgrad_weight=1.0,
+    )
+
+    mtp_data.optimized = optimized
+    loss = LossFunction(
+        images,
+        mtp_data=mtp_data,
+        setting=setting,
+        comm=world,
+        engine=engine,
+    )
+
+    # Perturb the coefficients away from the self-consistent solution.
+    mtp_data.moment_coeffs[...] = rng.standard_normal(mtp_data.moment_coeffs.shape)
+    if "species_coeffs" in optimized:
+        mtp_data.species_coeffs[...] = rng.standard_normal(
+            mtp_data.species_coeffs.shape,
+        )
+
+    f_1 = loss(mtp_data.parameters)
+
+    optimizer = LLSOptimizer(loss, optimized=optimized, minimized=["mgrad"])
+    optimizer.optimize()
+
+    f_2 = loss(mtp_data.parameters)
+
+    # An exact solution exists, so LLS must reduce the mgrad loss to ~0.
+    assert f_2 < f_1
+    assert f_2 < 1e-10, f"mgrad loss not minimized: {f_1:.3e} -> {f_2:.3e}"
 
 
 @pytest.mark.parametrize("level", [4, 6, 8, 10])  # skip level 2 since trivial

@@ -84,10 +84,22 @@ def _parse_int_array(value: str) -> np.ndarray:
 
 
 def _parse_basis_bound(value: str) -> np.float64 | np.ndarray:
-    """Parse a basis min/max value: scalar ``"0.5"`` or array ``"{-3.5, -2.0}"``."""
+    """Parse a basis min/max value.
+
+    Accepts a scalar ``"0.5"``, a braced array ``"{-3.5, -2.0}"``, or a
+    space-separated array ``"-3.5 -2.0"``.
+
+    Returns
+    -------
+    float or 1D array of floats, depending on the input format.
+
+    """
     stripped = value.strip()
     if stripped.startswith("{") and stripped.endswith("}"):
         return _parse_float_array(stripped)
+    tokens = stripped.split()
+    if len(tokens) > 1:
+        return np.array([float(_) for _ in tokens], dtype=np.float64)
     return np.float64(stripped)
 
 
