@@ -68,15 +68,16 @@ class Level2MTPOptimizer(LLSOptimizerBase):
         mtp_data = self.loss.mtp_data
         species_count = mtp_data.species_count
         nrb = mtp_data.radial_coeffs.shape[3]
-        size = species_count * species_count * nrb
-        shape = species_count, species_count, nrb
+        rc_size = species_count * species_count * nrb
+        rc_shape = species_count, species_count, nrb
+        sc_shape = mtp_data.species_coeffs.shape
 
         mtp_data.scaling = 1.0
         mtp_data.moment_coeffs[...] = 0.0
         mtp_data.moment_coeffs[000] = 1.0
-        mtp_data.radial_coeffs[:, :, 0, :] = coeffs[:size].reshape(shape)[:, :, :]
+        mtp_data.radial_coeffs[:, :, 0, :] = coeffs[:rc_size].reshape(rc_shape)[:, :, :]
         if "species_coeffs" in self.optimized:
-            mtp_data.species_coeffs = coeffs[size:]
+            mtp_data.species_coeffs = coeffs[rc_size:].reshape(sc_shape)
 
         return mtp_data.parameters
 

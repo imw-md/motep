@@ -130,7 +130,7 @@ class CExtMagMTPEngine(MagEngineBase):
         self.rbd.clean(jac=True, mgrad=True)
         self.mbd.clean(jac=True, mgrad=True)
 
-        energies = _mmtp_cext.calc_mag_train_mgrad(
+        energies, onsite_mgrad = _mmtp_cext.calc_mag_train_mgrad(
             js,
             rs,
             magnetic_moments,
@@ -145,6 +145,6 @@ class CExtMagMTPEngine(MagEngineBase):
 
         forces = -np.tensordot(moment_coeffs, self.mbd.dbdris, axes=(0, 0))
         stress = np.tensordot(moment_coeffs, self.mbd.dbdeps, axes=(0, 0))
-        mgrad = np.tensordot(moment_coeffs, self.mbd.dbdmis, axes=(0, 0))
+        mgrad = np.tensordot(moment_coeffs, self.mbd.dbdmis, axes=(0, 0)) + onsite_mgrad
 
         return energies, forces, stress, mgrad

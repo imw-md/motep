@@ -49,11 +49,20 @@ def _default_factory_optimized() -> list[str]:
 
 @dataclass
 class BasisData:
-    """Basis function configuration."""
+    """Basis function configuration.
+
+    ``min`` and ``max`` may be either a scalar ``np.float64`` (same range for
+    all species) or a 1-D ``NDArray[np.float64]`` of length *species_count*
+    (per-species range).
+    """
 
     type: str = ""
-    min: np.float64 = field(default_factory=lambda: np.float64(np.nan))
-    max: np.float64 = field(default_factory=lambda: np.float64(np.nan))
+    min: np.float64 | npt.NDArray[np.float64] = field(
+        default_factory=lambda: np.float64(np.nan),
+    )
+    max: np.float64 | npt.NDArray[np.float64] = field(
+        default_factory=lambda: np.float64(np.nan),
+    )
     size: np.int32 = field(default_factory=lambda: np.int32(0))
 
     def __setattr__(self, name: str, value: object) -> None:
@@ -69,10 +78,12 @@ class BasisData:
 
         """
         # Skip validation when values are not yet initialized
-        if self.size == 0 or np.isnan(self.min) or np.isnan(self.max):
+        if self.size == 0:
             return
-        msg = f"min ({self.min}) must be < max ({self.max})"
-        if self.min >= self.max:
+        if np.any(np.isnan(self.min)) or np.any(np.isnan(self.max)):
+            return
+        if np.any(self.min >= self.max):
+            msg = f"min ({self.min}) must be < max ({self.max}) element-wise"
             raise ValueError(msg)
         if self.size < 1:
             msg = f"size must be >= 1, got {self.size}"

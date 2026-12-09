@@ -1,35 +1,56 @@
 """Initializer."""
 
-import logging
 from dataclasses import dataclass, field, fields, replace
 from typing import Self
 
 import numpy as np
+import numpy.typing as npt
 
-from motep.potentials.mtp.data import BasisData, MTPData
+from motep.potentials.mtp.data import BasisData, MTPData, _copy_array
 
-logger = logging.getLogger(__name__)
+
+@dataclass
+class SymmetricBasisData:
+    """Basis configuration where ``min`` is always ``-max``.
+
+    ``min`` is exposed as a read-only property; it is not stored or accepted
+    as a constructor argument. Callers loading legacy data with an explicit
+    ``min`` field must drop it (or validate ``min == -max``) before
+    constructing.
+    """
+
+    type: str = ""
+    max: np.float64 | npt.NDArray[np.float64] = field(
+        default_factory=lambda: np.float64(np.nan),
+    )
+    size: np.int32 = field(default_factory=lambda: np.int32(0))
+
+    @property
+    def min(self) -> np.float64 | npt.NDArray[np.float64]:
+        """Derived as ``-max``."""
+        return -self.max
+
+    def __setattr__(self, name: str, value: object) -> None:
+        """Cast ``max`` to float64 and ``size`` to int32."""
+        if name == "max":
+            value = (
+                np.asarray(value, dtype=np.float64)
+                if hasattr(value, "__iter__")
+                else np.float64(value)
+            )
+        elif name == "size":
+            value = np.int32(value)
+        super().__setattr__(name, value)
 
 
 @dataclass
 class MagMTPData(MTPData):
     """Subclass of `dict` to handle MTP parameters."""
 
-    radial_basis: BasisData = field(
-        default_factory=lambda: BasisData(
-            type="RBChebyshev",
-            min=np.float64(1.9),
-            max=np.float64(5.5),
-            size=np.int32(8),
-        )
-    )
-    magnetic_basis: BasisData = field(
-        default_factory=lambda: BasisData(
-            type="BChebyshev",
-            min=np.float64(-3.5),
-            max=np.float64(3.5),
-            size=np.int32(2),
-        )
+    radial_basis: BasisData = field(default_factory=BasisData)
+    magnetic_basis: SymmetricBasisData = field(default_factory=SymmetricBasisData)
+    onsite_basis: SymmetricBasisData = field(
+        default_factory=lambda: SymmetricBasisData(size=np.int32(1)),
     )
 
     def basis_state(self) -> tuple:
@@ -38,8 +59,8 @@ class MagMTPData(MTPData):
         return (
             *super().basis_state(),
             mb.type,
-            float(mb.min),
-            float(mb.max),
+            _copy_array(mb.min),
+            _copy_array(mb.max),
             int(mb.size),
         )
 
@@ -54,19 +75,42 @@ class MagMTPData(MTPData):
         return cls(**{_.name: getattr(obj, _.name) for _ in fields(obj)})
 
     def __post_init__(self) -> None:
-        """Convert dict basis configs to BasisData objects if needed."""
+        """Convert dict basis configs to SymmetricBasisData objects if needed."""
         super().__post_init__()
-        if isinstance(self.magnetic_basis, dict):
-            default = self.__dataclass_fields__["magnetic_basis"].default_factory()
-            self.magnetic_basis = replace(default, **self.magnetic_basis)
+        for name in ("magnetic_basis", "onsite_basis"):
+            value = getattr(self, name)
+            if isinstance(value, dict):
+                value = {k: v for k, v in value.items() if k != "min"}  # Drop ``min``
+                default = self.__dataclass_fields__[name].default_factory()
+                setattr(self, name, replace(default, **value))
+        # If onsite size > 1 but rest not explicitly set (still NaN),
+        # inherit from magnetic_basis.
+        ob = self.onsite_basis
+        mb = self.magnetic_basis
+        if ob.size > 1 and np.any(np.isnan(ob.max)):
+            self.onsite_basis.max = mb.max
+        if not ob.type and mb.type:
+            self.onsite_basis.type = mb.type
+        # Promote 1-D species_coeffs (spc,) → (spc, obs).
+        obs = self.onsite_basis.size
+        if self.species_coeffs is not None and self.species_coeffs.ndim == 1:
+            self.species_coeffs = self.species_coeffs.reshape(-1, obs)
 
     def initialize(self, rng: np.random.Generator) -> None:
         """Initialize MTP parameters.
 
-        Creates ``radial_coeffs`` with the combined shape ``rbs * mbs²``.
+        Creates ``radial_coeffs`` with the correct combined shape ``rbs * mbs²``.
         """
         if self.species_coeffs is None:
-            self.species_coeffs = rng.uniform(-5.0, +5.0, self.species_count)
+            obs = self.onsite_basis.size
+            spc = self.species_count
+            scs = np.empty((self.species_count, obs))
+            scs[:, 0:1] = rng.uniform(-5.0, +5.0, (spc, 1))
+            if obs > 1:
+                scs[:, -1:] = rng.uniform(0.0, +5.0, (spc, 1))
+            if obs > 2:
+                scs[:, 1:-1] = rng.uniform(-5.0, scs[:, -1:], (spc, obs - 2))
+            self.species_coeffs = scs
         if self.moment_coeffs is None:
             self.moment_coeffs = rng.uniform(-5.0, +5.0, self.alpha_scalar_moments)
         if self.radial_coeffs is None:
@@ -77,9 +121,10 @@ class MagMTPData(MTPData):
             self.radial_coeffs = rng.uniform(-0.1, +0.1, (spc, spc, rfc, rbs_combined))
 
     def _block_shapes(self) -> dict[str, tuple[int, ...]]:
-        """Shapes of all parameter blocks, with the combined magnetic radial size."""
+        """Shapes of all parameter blocks, with the onsite and magnetic sizes."""
         shapes = super()._block_shapes()
         spc, rfc = self.species_count, self.radial_funcs_count
         nrb = self.radial_basis.size * self.magnetic_basis.size**2
+        shapes["species_coeffs"] = (spc, self.onsite_basis.size)
         shapes["radial_coeffs"] = (spc, spc, rfc, nrb)
         return shapes
