@@ -89,8 +89,8 @@ class MagMTPData(MTPData):
         mb = self.magnetic_basis
         if ob.size > 1 and np.any(np.isnan(ob.max)):
             self.onsite_basis.max = mb.max
-        if not ob.type and mb.type:
-            self.onsite_basis.type = mb.type
+        if not ob.type:
+            self.onsite_basis.type = "BChebyshevEven"  # Hard-coded as even
         # Promote 1-D species_coeffs (spc,) → (spc, obs).
         obs = self.onsite_basis.size
         if self.species_coeffs is not None and self.species_coeffs.ndim == 1:
@@ -128,3 +128,23 @@ class MagMTPData(MTPData):
         shapes["species_coeffs"] = (spc, self.onsite_basis.size)
         shapes["radial_coeffs"] = (spc, spc, rfc, rbs, mbs, mbs)
         return shapes
+
+    def species_coeffs_lower_bounds(self) -> np.ndarray:
+        """Lower bounds for ``species_coeffs`` enforcing onsite confinement.
+
+        The highest-order even onsite coefficient ``c_{s, obs-1}`` of each
+        species is bounded below by ``0.0`` so that the onsite energy curves
+        upward toward the moment-domain edges (a stable well). Lower-order
+        coefficients stay unconstrained. With ``obs == 1`` the single
+        coefficient is a plain energy offset and is left unconstrained.
+
+        Returns
+        -------
+        np.ndarray
+            Lower bounds for ``species_coeffs`` with shape (species_count, onsite_basis.size).
+
+        """
+        lower = np.full_like(self.species_coeffs, -np.inf, dtype=float)
+        if self.onsite_basis.size > 1:
+            lower[:, -1] = 0.0
+        return lower
