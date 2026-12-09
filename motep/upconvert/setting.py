@@ -21,6 +21,7 @@ class _Setting(DataclassFromAny):
     """Setting for the upconversion."""
 
     potentials: _Potentials = field(default_factory=_Potentials)
+    new_coeffs_scale: float = 0.1
 
     def __post_init__(self) -> None:
         """Postprocess attributes."""
