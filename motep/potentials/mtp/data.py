@@ -233,12 +233,31 @@ class MTPData:
         """Get number of parameters optimized."""
         return max((sl.stop for sl in self.parameter_slices().values()), default=0)
 
+    def species_coeffs_lower_bounds(self) -> np.ndarray:
+        """Lower bounds for ``species_coeffs``.
+
+        Returns an array with the same shape as ``species_coeffs`` filled with
+        ``-inf`` (unconstrained). Subclasses may override to confine particular
+        coefficients; see :meth:`MagMTPData.species_coeffs_lower_bounds`.
+
+        Returns
+        -------
+        np.ndarray
+            Lower bounds for ``species_coeffs`` with shape (species_count,).
+
+        """
+        return np.full_like(self.species_coeffs, -np.inf, dtype=float)
+
     def get_bounds(self) -> np.ndarray:
         """Get bounds."""
         tmp = []
         for name, sl in self.parameter_slices().items():
-            bound = 0.0 if name == "scaling" else -np.inf
-            tmp.extend([(bound, np.inf)] * (sl.stop - sl.start))
+            if name == "species_coeffs":
+                lower = self.species_coeffs_lower_bounds().ravel()
+            else:
+                bound = 0.0 if name == "scaling" else -np.inf
+                lower = np.full(sl.stop - sl.start, bound)
+            tmp.extend((lo, np.inf) for lo in lower)
         return np.vstack(tmp)
 
     def log(self) -> None:

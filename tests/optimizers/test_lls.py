@@ -460,6 +460,74 @@ def test_mmtp_mgrad(
     assert f_2 < 1e-10, f"mgrad loss not minimized: {f_1:.3e} -> {f_2:.3e}"
 
 
+def test_calc_coeffs_bounded_branch() -> None:
+    """`_calc_coeffs` enforces a lower bound when one is finite, else solves freely.
+
+    ``_calc_coeffs`` does not use ``self``, so it can be called unbound on a tiny
+    synthetic system whose unconstrained solution is negative for the bounded
+    variable.
+    """
+    matrix = np.eye(3)
+    vector = np.array([1.0, -2.0, 3.0])
+
+    # Unconstrained solve recovers the (negative) raw solution.
+    coeffs_free = LLSOptimizer._calc_coeffs(None, matrix, vector)
+    assert coeffs_free[1] < 0.0
+
+    # Bounding variable 1 at >= 0 clips it to 0 while the rest are unchanged.
+    lower = np.array([-np.inf, 0.0, -np.inf])
+    upper = np.full(3, np.inf)
+    coeffs_bounded = LLSOptimizer._calc_coeffs(
+        None, matrix, vector, bounds=(lower, upper)
+    )
+    assert coeffs_bounded[1] >= 0.0
+    np.testing.assert_allclose(coeffs_bounded[[0, 2]], vector[[0, 2]])
+
+
+@pytest.mark.parametrize("level", [2, 4, 6])
+def test_mmtp_onsite_confinement(level: int, data_path: pathlib.Path) -> None:
+    """LLS keeps the highest-order onsite coefficient non-negative per species."""
+    path = data_path / "original/mag"
+    mtp_path = path / f"{level:02d}_onsite.mmtp"
+    if not mtp_path.exists():
+        pytest.skip(f"Data file {mtp_path} not found")
+
+    mtp_data = read_mmtp(mtp_path)
+    assert mtp_data.onsite_basis.size > 1  # confinement only meaningful for obs > 1
+    images = read_cfg(path / "mag.cfg", index=":")
+
+    setting = LossSetting(
+        energy_weight=1.0,
+        forces_weight=0.01,
+        stress_weight=0.001,
+    )
+
+    rng = np.random.default_rng(42)
+    optimized = ["moment_coeffs", "species_coeffs"]
+    mtp_data.optimized = optimized
+    mtp_data.initialize(rng=rng)
+
+    loss = LossFunction(
+        images,
+        mtp_data=mtp_data,
+        setting=setting,
+        comm=world,
+        engine="cext",
+    )
+
+    f_1 = loss(np.array(mtp_data.parameters, copy=True))
+
+    minimized = ["energy", "forces", "stress"]
+    optimizer = LLSOptimizer(loss, optimized=optimized, minimized=minimized)
+    optimizer.optimize()
+
+    f_2 = loss(mtp_data.parameters)
+
+    # The bounded fit must not increase the loss and must satisfy confinement.
+    assert f_2 <= f_1
+    assert (mtp_data.species_coeffs[:, -1] >= 0.0).all()
+
+
 @pytest.mark.parametrize("level", [4, 6, 8, 10])  # skip level 2 since trivial
 def test_mmtp_illconditioned(
     level: int,

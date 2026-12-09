@@ -70,14 +70,16 @@ class TestMagMTPDataOnsiteInheritance:
         )
         assert data.onsite_basis.max == pytest.approx(2.0)
 
-    def test_onsite_inherits_type_from_magnetic_when_empty(self) -> None:
+    def test_onsite_type_defaults_to_even_chebyshev_when_empty(self) -> None:
+        # The onsite energy is always an even Chebyshev series, so an unset type
+        # defaults to ``BChebyshevEven`` rather than inheriting the magnetic type.
         data = MagMTPData(
             magnetic_basis=SymmetricBasisData(
                 type="BChebyshev", max=np.float64(3.5), size=2
             ),
             onsite_basis=SymmetricBasisData(size=1),
         )
-        assert data.onsite_basis.type == "BChebyshev"
+        assert data.onsite_basis.type == "BChebyshevEven"
 
     def test_onsite_explicit_type_not_overridden(self) -> None:
         data = MagMTPData(

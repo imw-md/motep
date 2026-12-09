@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 from ase.stress import voigt_6_to_full_3x3_stress
+from scipy.optimize import lsq_linear
 from scipy.optimize._optimize import OptimizeResult
 
 from motep.loss import LossFunctionBase
@@ -275,7 +276,12 @@ class LLSOptimizerBase(ParallelOptimizerBase):
             vector /= sqrt(len(images))
         return vector
 
-    def _calc_coeffs(self, matrix: np.ndarray, vector: np.ndarray) -> np.ndarray:
+    def _calc_coeffs(
+        self,
+        matrix: np.ndarray,
+        vector: np.ndarray,
+        bounds: tuple[np.ndarray, np.ndarray] | None = None,
+    ) -> np.ndarray:
         """Solve the LLS problem with column scaling to improve conditioning.
 
         Each column of ``matrix`` is normalised by its Euclidean norm before
@@ -289,6 +295,11 @@ class LLSOptimizerBase(ParallelOptimizerBase):
             Design matrix of shape ``(n_rows, n_coeffs)``.
         vector : np.ndarray
             Right-hand side vector of shape ``(n_rows,)``.
+        bounds : tuple[np.ndarray, np.ndarray], optional
+            ``(lower, upper)`` per-coefficient bounds of shape ``(n_coeffs,)``.
+            When omitted or all-infinite, the unconstrained SVD solve is used.
+            When any bound is finite, the bounded linear least-squares solver
+            :func:`scipy.optimize.lsq_linear` is used instead.
 
         Returns
         -------
@@ -297,8 +308,38 @@ class LLSOptimizerBase(ParallelOptimizerBase):
 
         """
         col_norms = np.linalg.norm(matrix, axis=0)
-        col_norms[col_norms == 0] = 1.0  # avoid division by zero
+        # numerically dead columns: norm negligible relative to the largest
+        tol = np.finfo(matrix.dtype).eps * matrix.shape[0] * col_norms.max()
+        dead = col_norms <= tol
+        col_norms[dead] = 1.0
         matrix_scaled = matrix / col_norms
+
+        if bounds is not None and np.isfinite(np.concatenate(bounds)).any():
+            lower, upper = bounds
+            # TRF has no rank truncation: drop dead columns and fix them to the
+            # nearest feasible value, since they do not affect the fit.
+            live = ~dead
+            coeffs = np.clip(0.0, lower, upper)
+            # bounds constrain the scaled variable y = x * col_norms
+            cn = col_norms[live]
+            scaled_bounds = (lower[live] * cn, upper[live] * cn)
+            # collinear columns can still make TRF's unconstrained init overflow
+            with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+                result = lsq_linear(
+                    matrix_scaled[:, live],
+                    vector,
+                    bounds=scaled_bounds,
+                )
+            coeffs[live] = result.x / col_norms[live]
+            logger.debug(
+                "LLS (bounded): shape=%s, live=%s/%s, cost=%.3e",
+                matrix.shape,
+                int(live.sum()),
+                matrix.shape[1],
+                result.cost,
+            )
+            return coeffs
+
         result = np.linalg.lstsq(matrix_scaled, vector, rcond=None)
         coeffs = result[0] / col_norms
 
@@ -350,7 +391,7 @@ class LLSOptimizer(LLSOptimizerBase):
         logger.debug("Calculate `vector`")
         vector = self._calc_vector()
         logger.debug("Calculate `coeffs`")
-        coeffs = self._calc_coeffs(matrix, vector)
+        coeffs = self._calc_coeffs(matrix, vector, bounds=self._calc_bounds())
 
         # Update `mtp_data` and `parameters`
         parameters = self._update_parameters(coeffs)
@@ -362,6 +403,28 @@ class LLSOptimizer(LLSOptimizerBase):
         callback(OptimizeResult(x=parameters, fun=loss_value))
 
         return parameters
+
+    def _calc_bounds(self) -> tuple[np.ndarray, np.ndarray]:
+        """Per-coefficient bounds matching the LLS variable order.
+
+        Order is ``[moment_coeffs (asm), species_coeffs.flat]``. ``moment_coeffs``
+        are unbounded; ``species_coeffs`` lower bounds come from
+        :meth:`MTPData.species_coeffs_lower_bounds` (e.g. onsite confinement for
+        magnetic potentials). Upper bounds are always ``+inf``.
+
+        Returns
+        -------
+        tuple[np.ndarray, np.ndarray]
+            ``(lower, upper)`` bound vectors of shape ``(n_coeffs,)``.
+
+        """
+        mtp_data = self.loss.mtp_data
+        lower = [np.full(mtp_data.alpha_scalar_moments, -np.inf)]
+        if "species_coeffs" in self.optimized:
+            lower.append(mtp_data.species_coeffs_lower_bounds().ravel())
+        lower = np.concatenate(lower)
+        upper = np.full_like(lower, np.inf)
+        return lower, upper
 
     def _update_parameters(self, coeffs: np.ndarray) -> np.ndarray:
         mtp_data = self.loss.mtp_data
