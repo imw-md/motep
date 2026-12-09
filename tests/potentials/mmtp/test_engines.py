@@ -67,7 +67,9 @@ class TestCollinearMagmoms:
 
 @pytest.mark.parametrize("level", [2, 4, 6, 8, 10])
 @pytest.mark.parametrize("mode", ["run", "train", "train_mgrad"])
-@pytest.mark.parametrize("basis_type", ["Chebyshev", "BChebyshev", "BChebyshevEven"])
+@pytest.mark.parametrize(
+    "basis_type", ["Chebyshev", "BChebyshev", "BChebyshevEven", "RBAnyMagn"]
+)
 @pytest.mark.parametrize("engine_class", [CExtMagMTPEngine])
 @pytest.mark.parametrize("use_onsite", [False, True])
 def test_mmtp_energies_forces_stress(
@@ -134,20 +136,27 @@ def test_mmtp_energies_forces_stress(
         err_msg=f"Stress differs at level {level}, mode {mode}, engine {engine_class}",
     )
 
-    # Compare magnetic gradients
-    np.testing.assert_allclose(
-        result["mgrad"],
-        ref_result["mgrad"],
-        rtol=1e-10,
-        atol=1e-12,
-        err_msg=f"Mgrad differs at level {level}, mode {mode}, engine {engine_class}",
-    )
+    # Compare magnetic gradients. Plain ``train`` mode has no ``mgrad`` target,
+    # so neither engine computes it there.
+    if mode == "train":
+        assert "mgrad" not in result
+        assert "mgrad" not in ref_result
+    else:
+        np.testing.assert_allclose(
+            result["mgrad"],
+            ref_result["mgrad"],
+            rtol=1e-10,
+            atol=1e-12,
+            err_msg=f"Mgrad differs at level {level}, mode {mode}, engine {engine_class}",
+        )
 
 
 @pytest.mark.parametrize("level", [2, 4, 6, 8, 10])
-@pytest.mark.parametrize("mode", ["run", "train", "train_mgrad"])
+@pytest.mark.parametrize("mode", ["run", "train_mgrad"])  # train does not produce mgrad
 @pytest.mark.parametrize("engine_class", [CExtMagMTPEngine, _numba_mag_param])
-@pytest.mark.parametrize("basis_type", ["Chebyshev", "BChebyshev", "BChebyshevEven"])
+@pytest.mark.parametrize(
+    "basis_type", ["Chebyshev", "BChebyshev", "BChebyshevEven", "RBAnyMagn"]
+)
 @pytest.mark.parametrize("use_onsite", [False, True])
 def test_mgrad(
     engine_class: type[MagEngineBase],
@@ -191,7 +200,9 @@ def test_mgrad(
 
 @pytest.mark.parametrize("level", [2, 4, 6, 8, 10])
 @pytest.mark.parametrize("engine_class", [CExtMagMTPEngine, _numba_mag_param])
-@pytest.mark.parametrize("basis_type", ["Chebyshev", "BChebyshev", "BChebyshevEven"])
+@pytest.mark.parametrize(
+    "basis_type", ["Chebyshev", "BChebyshev", "BChebyshevEven", "RBAnyMagn"]
+)
 @pytest.mark.parametrize("use_onsite", [False, True])
 def test_forces(
     engine_class: type[MagEngineBase],
@@ -234,7 +245,9 @@ def test_forces(
 
 @pytest.mark.parametrize("level", [2, 4, 6, 8, 10])
 @pytest.mark.parametrize("engine_class", [CExtMagMTPEngine, _numba_mag_param])
-@pytest.mark.parametrize("basis_type", ["Chebyshev", "BChebyshev", "BChebyshevEven"])
+@pytest.mark.parametrize(
+    "basis_type", ["Chebyshev", "BChebyshev", "BChebyshevEven", "RBAnyMagn"]
+)
 @pytest.mark.parametrize("use_onsite", [False, True])
 def test_stress(
     engine_class: type[MagEngineBase],

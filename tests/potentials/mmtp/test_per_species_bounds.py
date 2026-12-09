@@ -292,13 +292,18 @@ def test_scalar_vs_uniform_array_equivalence(
         atol=1e-14,
         err_msg=f"Stress differs for {engine_class.__name__} level={level} mode={mode}",
     )
-    np.testing.assert_allclose(
-        result_array["mgrad"],
-        result_scalar["mgrad"],
-        rtol=1e-12,
-        atol=1e-14,
-        err_msg=f"Mgrad differs for {engine_class.__name__} level={level} mode={mode}",
-    )
+    # Plain ``train`` mode has no ``mgrad`` target, so neither engine computes it.
+    if mode == "train":
+        assert "mgrad" not in result_array
+        assert "mgrad" not in result_scalar
+    else:
+        np.testing.assert_allclose(
+            result_array["mgrad"],
+            result_scalar["mgrad"],
+            rtol=1e-12,
+            atol=1e-14,
+            err_msg=f"Mgrad differs for {engine_class.__name__} level={level} mode={mode}",
+        )
 
 
 # ---------------------------------------------------------------------------
