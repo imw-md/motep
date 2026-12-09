@@ -52,6 +52,7 @@ class _Setting(DataclassFromAny):
     loss: LossSetting = field(default_factory=LossSetting)
     steps: list[dict] = field(default_factory=lambda: [{"method": "minimize"}])
     update_mindist: bool = False
+    update_maxmagmom: bool = False
 
     def __post_init__(self) -> None:
         """Postprocess attributes."""

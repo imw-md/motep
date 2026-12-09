@@ -13,7 +13,7 @@ from motep.io.utils import get_dummy_species, read_images
 from motep.loss import ErrorPrinter, LossFunction, LossFunctionBase, LossSetting
 from motep.optimizers import make_optimizer
 from motep.parallel import DummyMPIComm, world
-from motep.potentials.mtp.data import MTPData
+from motep.potentials.mtp.data import MTPData, get_types
 from motep.utils import measure_time
 
 from .setting import load_setting_train
@@ -37,6 +37,7 @@ class Trainer:
         steps: list[dict] | None = None,
         *,
         update_mindist: bool = False,
+        update_maxmagmom: bool = False,
         relax_magmoms: bool | None = None,
         comm: DummyMPIComm = world,
     ) -> None:
@@ -60,6 +61,9 @@ class Trainer:
             MPI.Comm object.
         update_mindist : bool (optional)
             Whether to update min_dist of the MTP potential before training.
+        update_maxmagmom : bool (optional)
+            Whether to update the maximum magnetic moment of the magnetic MTP
+            potential before training.
         relax_magmoms : bool or None (optional)
             Whether to relax magnetic moments.  ``None`` uses mode-based default.
 
@@ -76,13 +80,49 @@ class Trainer:
         self.steps = steps or [{"method": "minimize"}]
         self.comm = comm
         self.should_update_mindist = update_mindist
+        self.should_update_maxmagmom = update_maxmagmom
         self.relax_magmoms = relax_magmoms
 
         self.loss_history: list[list[float]] = []
 
     def update_mindist(self, images: list[Atoms]) -> None:
         """Update min_dist of the MTP potential."""
-        self.mtp_data.min_dist = np.min([_.get_all_distances(mic=True) for _ in images])
+        min_dist = np.inf
+        for atoms in images:
+            with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                d = atoms.get_all_distances(mic=atoms.pbc.any())
+            np.fill_diagonal(d, np.inf)
+            min_dist = min(min_dist, d.min())
+        self.mtp_data.radial_basis.min = min_dist * 0.99
+
+    def update_maxmagmom(self, images: list[Atoms]) -> None:
+        """Update the maximum magnetic moment of the magnetic MTP potential.
+
+        The existing shape of ``max`` is preserved: if ``max`` is a scalar, it
+        is updated with the global maximum over all species; if ``max`` is a
+        per-species array, species present in ``images`` are updated with their
+        respective maxima.
+        """
+        species = list(self.mtp_data.species)
+        seen_max = np.zeros(len(species))
+        seen = np.zeros(len(species), dtype=bool)
+        for atoms in images:
+            moms = np.abs(atoms.get_magnetic_moments())
+            types = get_types(atoms, species)
+            np.maximum.at(seen_max, types, moms)
+            seen[types] = True
+        seen_max *= 1.01
+        basis = self.mtp_data.magnetic_basis
+        current = basis.max
+        if np.ndim(current) == 0:
+            # Scalar: keep scalar, use the global maximum.
+            if seen.any():
+                basis.max = seen_max[seen].max()
+        else:
+            # Per-species array: update only species present in `images`.
+            updated = np.array(current, dtype=np.float64)
+            updated[seen] = seen_max[seen]
+            basis.max = updated
 
     def train(self, images: list[Atoms]) -> LossFunctionBase:
         """Train.
@@ -100,6 +140,8 @@ class Trainer:
         """
         if self.should_update_mindist:
             self.update_mindist(images)
+        if self.should_update_maxmagmom:
+            self.update_maxmagmom(images)
 
         self.loss_history = []
 
@@ -181,6 +223,7 @@ def train_from_setting(filename_setting: str, comm: DummyMPIComm) -> None:
         loss=setting.loss,
         steps=setting.steps,
         update_mindist=setting.update_mindist,
+        update_maxmagmom=setting.update_maxmagmom,
         relax_magmoms=setting.common.relax_magmoms,
         comm=comm,
     )
