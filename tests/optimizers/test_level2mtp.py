@@ -7,8 +7,9 @@ import numpy as np
 import pytest
 from ase import Atoms
 
+from motep.calculator import MTP
 from motep.io.mlip.cfg import read_cfg
-from motep.io.mlip.mtp import read_mtp
+from motep.io.mlip.mtp import read_mmtp, read_mtp
 from motep.loss import ErrorPrinter, LossFunction, LossSetting
 from motep.optimizers.ideal import NoInteractionOptimizer
 from motep.optimizers.level2mtp import Level2MTPOptimizer
@@ -375,3 +376,95 @@ def test_species_coeffs(
 
     # Check loss functions
     assert f0 > f1
+
+
+@pytest.mark.parametrize("engine", ["cext", "numba"])
+@pytest.mark.parametrize("level", [4, 6, 8, 10])
+@pytest.mark.parametrize(
+    "optimized",
+    [["radial_coeffs"], ["radial_coeffs", "species_coeffs"]],
+)
+def test_mmtp_mgrad(
+    engine: str,
+    level: int,
+    optimized: list[str],
+    data_path: pathlib.Path,
+) -> None:
+    """Test `Level2MTPOptimizer` when magnetic-moment gradients are in the loss.
+
+    The magnetic-moment gradient model is
+    ``mgrad = moment_coeffs @ dbdmis + onsite_mgrad(species_coeffs)``
+    (with a positive sign, unlike forces).  `Level2MTPOptimizer` fits
+    ``radial_coeffs`` (and optionally ``species_coeffs``) while ``moment_coeffs``
+    are pinned to the level-2 form, so the ``species_coeffs``/onsite block of the
+    LLS problem (inherited from `LLSOptimizerBase`) must be handled correctly.
+
+    We generate self-consistent ``mgrad`` targets from a known level-2 potential,
+    perturb the coefficients, and require that LLS recovers a (near-)exact fit
+    when ``mgrad`` alone is minimized.  This guards against the bug where the
+    onsite contribution to ``mgrad`` is dropped from the matrix/vector, which
+    leaves the loss stalling above zero for potentials with an onsite basis.
+    """
+    path = data_path / "original/mag"
+    mtp_path = path / f"{level:02d}.mmtp"
+    if not mtp_path.exists():
+        pytest.skip(f"Data file {mtp_path} not found")
+
+    mtp_data = read_mmtp(mtp_path)
+    images = read_cfg(path / "mag.cfg", index=":")
+
+    rng = np.random.default_rng(42)
+    mtp_data.optimized = ["moment_coeffs", "species_coeffs", "radial_coeffs"]
+    mtp_data.initialize(rng=rng)
+
+    # Pin `moment_coeffs` to the level-2 form so that an exact `Level2MTP`
+    # solution exists for the generated targets.
+    mtp_data.scaling = 1.0
+    mtp_data.moment_coeffs[...] = 0.0
+    mtp_data.moment_coeffs[0] = 1.0
+
+    # Generate self-consistent `mgrad` targets from the known potential.
+    for atoms in images:
+        calc = MTP(mtp_data, engine=engine, mode="train_mgrad")
+        atoms.calc = calc
+        calc.calculate(atoms)
+        atoms.calc.results["mgrad"] = np.array(calc.results["mgrad"], copy=True)
+        atoms.calc.results["energy"] = float(calc.results["energy"])
+        atoms.calc.results["forces"] = np.array(calc.results["forces"], copy=True)
+
+    # Isolate the `mgrad` contribution in the loss.
+    setting = LossSetting(
+        energy_weight=0.0,
+        forces_weight=0.0,
+        stress_weight=0.0,
+        mgrad_weight=1.0,
+    )
+
+    mtp_data.optimized = optimized
+    loss = LossFunction(
+        images,
+        mtp_data=mtp_data,
+        setting=setting,
+        comm=world,
+        engine=engine,
+    )
+
+    # Perturb the coefficients away from the self-consistent solution.
+    mtp_data.radial_coeffs[:, :, 0] = rng.standard_normal(
+        mtp_data.radial_coeffs[:, :, 0].shape,
+    )
+    if "species_coeffs" in optimized:
+        mtp_data.species_coeffs[...] = rng.standard_normal(
+            mtp_data.species_coeffs.shape,
+        )
+
+    f_1 = loss(mtp_data.parameters)
+
+    optimizer = Level2MTPOptimizer(loss, optimized=optimized, minimized=["mgrad"])
+    optimizer.optimize()
+
+    f_2 = loss(mtp_data.parameters)
+
+    # An exact solution exists, so LLS must reduce the mgrad loss to ~0.
+    assert f_2 < f_1
+    assert f_2 < 1e-8, f"mgrad loss not minimized: {f_1:.3e} -> {f_2:.3e}"

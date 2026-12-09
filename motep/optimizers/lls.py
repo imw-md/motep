@@ -71,19 +71,18 @@ class LLSOptimizerBase(ParallelOptimizerBase):
             idcs_str = self.loss.loss_stress.idcs_str
             shape = (9 * idcs_str.size, nsc)
             tmp.append(np.zeros(shape))
+        # For magnetic potentials, `species_coeffs` do affect the
+        # magnetic-moment gradients through the onsite energy.
         if "mgrad" in self.minimized:
-            idcs_mgd = self.loss.loss_mgrad.idcs_mgd
-            nmmg = sum(images[i].calc.targets["mgrad"].size for i in idcs_mgd)
-            shape = (nmmg, nsc)
-            tmp.append(np.zeros(shape))
+            v = self._calc_matrix_mgrad_species_coeffs()
+            tmp.append(np.sqrt(setting.mgrad_weight) * v)
         return np.vstack(tmp)
 
     def _calc_matrix_energies_species_coeffs(self) -> np.ndarray:
-        species = self.loss.mtp_data.species
-        species_coeffs = self.loss.mtp_data.species_coeffs
         images = self.loss.images
-        sc_shape = species_coeffs.shape  # (spc,) or (spc, obs)
-        nsc = species_coeffs.size
+        species = self.loss.mtp_data.species
+        sc_shape = self.loss.mtp_data.species_coeffs.shape  # (spc,) or (spc, obs)
+        nsc = self.loss.mtp_data.species_coeffs.size
         matrix = np.zeros((len(images), nsc))
         for i, atoms in enumerate(images):
             engine = atoms.calc.engine
@@ -101,6 +100,30 @@ class LLSOptimizerBase(ParallelOptimizerBase):
         if self.loss.setting.energy_per_atom:
             matrix *= self.loss.loss_energy.inverse_numbers_of_atoms[:, None]
         if self.loss.setting.energy_per_conf:
+            matrix /= sqrt(len(images))
+        return matrix
+
+    def _calc_matrix_mgrad_species_coeffs(self) -> np.ndarray:
+        images = self.loss.images
+        idcs_mmg = self.loss.loss_mgrad.idcs_mgd
+        species = self.loss.mtp_data.species
+        sc_shape = self.loss.mtp_data.species_coeffs.shape  # (spc,) or (spc, obs)
+        nsc = self.loss.mtp_data.species_coeffs.size
+        inverse_numbers_of_atoms = self.loss.loss_mgrad.inverse_numbers_of_atoms
+        nrows = sum(len(images[i]) for i in idcs_mmg)
+        matrix = np.zeros((nrows, *sc_shape))  # (natoms, spc[, obs])
+        row = 0
+        for i in idcs_mmg:
+            atoms = images[i]
+            itypes = get_types(atoms, species)
+            block = matrix[row : row + len(atoms)]  # view, (natoms_i, spc[, obs])
+            # onsite mgrad: dmgrad_a/dc_{s,k} = onsite_dphi[a, k] for s == s(a).
+            block[np.arange(len(atoms)), itypes] = atoms.calc.engine.mbd.onsite_dphi
+            if self.loss.setting.forces_per_atom:
+                block *= sqrt(inverse_numbers_of_atoms[i])
+            row += len(atoms)
+        matrix = matrix.reshape(nrows, nsc)
+        if self.loss.setting.forces_per_conf:
             matrix /= sqrt(len(images))
         return matrix
 
@@ -221,25 +244,33 @@ class LLSOptimizerBase(ParallelOptimizerBase):
         return stresses.flat
 
     def _calc_vector_mgrad(self) -> np.ndarray:
-        if not self.loss.loss_mgrad.idcs_mgd.size:
-            return np.empty(0)
         key = "mgrad"
         images = self.loss.images
         idcs_mmg = self.loss.loss_mgrad.idcs_mgd
-        if self.loss.setting.forces_per_atom:
-            vector = -1.0 * np.hstack(
-                [
-                    (
-                        images[i].calc.targets[key]
-                        * sqrt(self.loss.loss_mgrad.inverse_numbers_of_atoms[i])
-                    ).flat
-                    for i in idcs_mmg
-                ],
-            )
-        else:
-            vector = -1.0 * np.hstack(
-                [images[i].calc.targets[key].flat for i in idcs_mmg],
-            )
+        species = self.loss.mtp_data.species
+        species_coeffs = self.loss.mtp_data.species_coeffs
+        # `mgrad = moment_coeffs @ dbdmis + onsite_mgrad(species_coeffs)`, with a
+        # positive sign (unlike forces). When `species_coeffs` are not optimized,
+        # their fixed onsite contribution is moved to the right-hand side.
+        subtract_onsite = "species_coeffs" not in self.optimized
+        inverse_numbers_of_atoms = self.loss.loss_mgrad.inverse_numbers_of_atoms
+        nrows = sum(len(images[i]) for i in idcs_mmg)
+        vector = np.zeros(nrows)
+        row = 0
+        for i in idcs_mmg:
+            atoms = images[i]
+            target = np.array(atoms.calc.targets[key], dtype=float)
+            if subtract_onsite:
+                itypes = get_types(atoms, species)
+                target -= np.einsum(
+                    "ik,ik->i",
+                    species_coeffs[itypes],
+                    atoms.calc.engine.mbd.onsite_dphi,
+                )
+            if self.loss.setting.forces_per_atom:
+                target *= sqrt(inverse_numbers_of_atoms[i])
+            vector[row : row + len(atoms)] = target
+            row += len(atoms)
         if self.loss.setting.forces_per_conf:
             vector /= sqrt(len(images))
         return vector
