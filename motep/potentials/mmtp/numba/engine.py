@@ -72,6 +72,7 @@ class NumbaMagMTPEngine(MagEngineBase):
         mag_max = np.full(sc, mtp_data.magnetic_basis.max, dtype=np.float64)
         ons_min = np.full(sc, mtp_data.onsite_basis.min, dtype=np.float64)
         ons_max = np.full(sc, mtp_data.onsite_basis.max, dtype=np.float64)
+        rc = mtp_data.radial_coeffs.reshape(sc, sc, mtp_data.radial_funcs_count, -1)
 
         energies, lgrads, mgrad_i, mgrad_j = _calc_mag_run(
             js,
@@ -94,7 +95,7 @@ class NumbaMagMTPEngine(MagEngineBase):
             mtp_data.alpha_index_basic,
             mtp_data.alpha_index_times,
             mtp_data.alpha_moment_mapping,
-            mtp_data.radial_coeffs,
+            rc,
             mtp_data.species_coeffs,
             mtp_data.moment_coeffs,
             self.mbd.vatoms,
@@ -127,6 +128,7 @@ class NumbaMagMTPEngine(MagEngineBase):
         mag_max = np.full(sc, mtp_data.magnetic_basis.max, dtype=np.float64)
         ons_min = np.full(sc, mtp_data.onsite_basis.min, dtype=np.float64)
         ons_max = np.full(sc, mtp_data.onsite_basis.max, dtype=np.float64)
+        rc = mtp_data.radial_coeffs.reshape(sc, sc, mtp_data.radial_funcs_count, -1)
 
         energies = _calc_mag_train(
             js,
@@ -149,7 +151,7 @@ class NumbaMagMTPEngine(MagEngineBase):
             mtp_data.alpha_index_basic,
             mtp_data.alpha_index_times,
             mtp_data.alpha_moment_mapping,
-            mtp_data.radial_coeffs,
+            rc,
             mtp_data.species_coeffs,
             mtp_data.moment_coeffs,
             self.rbd.values,
@@ -187,7 +189,7 @@ class NumbaMagMTPEngine(MagEngineBase):
             mtp_data.alpha_index_basic,
             mtp_data.alpha_index_times,
             mtp_data.alpha_moment_mapping,
-            mtp_data.radial_coeffs,
+            rc,
             mtp_data.species_coeffs,
             mtp_data.moment_coeffs,
             self.mbd.vatoms.copy(),  # Don't accumulate extra mbd values
@@ -222,6 +224,7 @@ class NumbaMagMTPEngine(MagEngineBase):
         mag_max = np.full(sc, mtp_data.magnetic_basis.max, dtype=np.float64)
         ons_min = np.full(sc, mtp_data.onsite_basis.min, dtype=np.float64)
         ons_max = np.full(sc, mtp_data.onsite_basis.max, dtype=np.float64)
+        rc = mtp_data.radial_coeffs.reshape(sc, sc, mtp_data.radial_funcs_count, -1)
 
         energies, onsite_mgrad = _calc_mag_train_mgrad(
             js,
@@ -244,7 +247,7 @@ class NumbaMagMTPEngine(MagEngineBase):
             mtp_data.alpha_index_basic,
             mtp_data.alpha_index_times,
             mtp_data.alpha_moment_mapping,
-            mtp_data.radial_coeffs,
+            rc,
             mtp_data.species_coeffs,
             mtp_data.moment_coeffs,
             self.rbd.values,

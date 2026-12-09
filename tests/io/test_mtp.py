@@ -6,7 +6,7 @@ from dataclasses import asdict
 import numpy as np
 import pytest
 
-from motep.io.mlip.mtp import read_mtp, write_mtp
+from motep.io.mlip.mtp import read_mmtp, read_mtp, write_mtp
 from motep.potentials.mtp.data import BasisData, MTPData
 
 
@@ -52,6 +52,28 @@ def test_mtp_roundtrip_initialized(legacy: bool, tmp_path: pathlib.Path) -> None
             np.testing.assert_array_equal(d[key], value)
         else:
             assert d[key] == value
+
+
+def test_mmtp_species_coeffs_obs1_roundtrip(
+    data_path: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    """MagMTPData with obs==1: species_coeffs is 2D internally but written as 1D."""
+    data = read_mmtp(data_path / "original/mag/02.mmtp")
+
+    assert data.species_coeffs.ndim == 2
+    assert data.species_coeffs.shape[1] == 1
+
+    out = tmp_path / "test.mmtp"
+    write_mtp(out, data)
+
+    sc_line = next(
+        line for line in out.read_text().splitlines() if "species_coeffs" in line
+    )
+    assert sc_line.count("{") == 1  # 1D on disk: {v} not {{v}}
+
+    data2 = read_mmtp(out)
+    assert data2.species_coeffs.ndim == 2
+    np.testing.assert_array_equal(data2.species_coeffs, data.species_coeffs)
 
 
 @pytest.mark.parametrize("level", [2, 4])

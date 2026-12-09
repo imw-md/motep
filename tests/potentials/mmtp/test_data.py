@@ -114,7 +114,7 @@ class TestMagMTPDataInitialize:
 
         assert data.species_coeffs.shape == (spc, 1)
         assert data.moment_coeffs.shape == (asm,)
-        assert data.radial_coeffs.shape == (spc, spc, rfc, rbs * mbs**2)
+        assert data.radial_coeffs.shape == (spc, spc, rfc, rbs, mbs, mbs)
 
     def test_idempotent(self) -> None:
         """Calling initialize twice must not overwrite existing coefficients."""

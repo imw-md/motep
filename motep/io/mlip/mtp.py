@@ -13,6 +13,8 @@ import numpy as np
 from motep.potentials.mmtp.data import MagMTPData
 from motep.potentials.mtp.data import MTPData
 
+_RADIAL_COEFFS_NDIM_MAG = 6  # (spc, spc, rfc, rbs, mbs, mbs)
+
 
 def _parse_radial_coeffs(file: TextIO, data: dict) -> np.ndarray:
     coeffs = []
@@ -47,7 +49,9 @@ def _parse_radial_mag_coeffs(file: TextIO, data: dict) -> np.ndarray:
         data["species_count"],
         data["species_count"],
         data["radial_funcs_count"],
-        rad_basis_size * mag_basis_size * mag_basis_size,
+        rad_basis_size,
+        mag_basis_size,
+        mag_basis_size,
     )
     return np.array(coeffs).reshape(shape)
 
@@ -254,8 +258,11 @@ def _write_mtp_file(file: os.PathLike, data_dict: dict) -> None:
             fd.write(f"radial_funcs_count = {rfc}\n")
         if data_dict.get("radial_coeffs") is not None:
             fd.write("\tradial_coeffs\n")
+            rc = data_dict["radial_coeffs"]
+            if rc.ndim == _RADIAL_COEFFS_NDIM_MAG:
+                rc = rc.reshape(*rc.shape[:3], -1)
             for k0, k1 in itertools.product(range(species_count), repeat=2):
-                value = data_dict["radial_coeffs"][k0, k1]
+                value = rc[k0, k1]
                 fd.write(f"\t\t{k0}-{k1}\n")
                 for _ in range(data_dict["radial_funcs_count"]):
                     fd.write(f"\t\t\t{_format_list(value[_])}\n")

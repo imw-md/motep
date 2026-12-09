@@ -117,14 +117,14 @@ class MagMTPData(MTPData):
             spc = self.species_count
             rfc = self.radial_funcs_count
             mbs = self.magnetic_basis.size
-            rbs_combined = self.radial_basis.size * mbs * mbs
-            self.radial_coeffs = rng.uniform(-0.1, +0.1, (spc, spc, rfc, rbs_combined))
+            rbs = self.radial_basis.size
+            self.radial_coeffs = rng.uniform(-0.1, +0.1, (spc, spc, rfc, rbs, mbs, mbs))
 
     def _block_shapes(self) -> dict[str, tuple[int, ...]]:
         """Shapes of all parameter blocks, with the onsite and magnetic sizes."""
         shapes = super()._block_shapes()
         spc, rfc = self.species_count, self.radial_funcs_count
-        nrb = self.radial_basis.size * self.magnetic_basis.size**2
+        rbs, mbs = self.radial_basis.size, self.magnetic_basis.size
         shapes["species_coeffs"] = (spc, self.onsite_basis.size)
-        shapes["radial_coeffs"] = (spc, spc, rfc, nrb)
+        shapes["radial_coeffs"] = (spc, spc, rfc, rbs, mbs, mbs)
         return shapes
