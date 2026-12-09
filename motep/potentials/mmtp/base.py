@@ -16,6 +16,7 @@ from motep.potentials.mtp.base import (
 from motep.potentials.mtp.data import get_types
 
 from .data import MagMTPData
+from .symmetrization import TimeReversalSymmetryMixin
 
 
 def _ensure_collinear_magmoms(
@@ -142,7 +143,7 @@ class MagRadialBasisData(MagModeBase, RadialBasisData):
             self.dqdmis[...] = 0.0
 
 
-class MagEngineBase(MagModeBase, EngineBase):
+class MagEngineBase(TimeReversalSymmetryMixin, MagModeBase, EngineBase):
     """Engine to compute an MTP."""
 
     _MAG_BASIS_TYPE_MAP: ClassVar[dict[str, np.int32]] = {
@@ -150,6 +151,7 @@ class MagEngineBase(MagModeBase, EngineBase):
         "BChebyshev": np.int32(0),
         "ChebyshevEven": np.int32(2),
         "BChebyshevEven": np.int32(2),
+        "RBAnyMagn": np.int32(0),  # with time-reversal symmetrization
     }
 
     def _mag_basis_type_int(self, basis_type: str) -> np.int32:
@@ -295,7 +297,8 @@ class MagEngineBase(MagModeBase, EngineBase):
         self.results["energy"] = self.results["energies"].sum()
         self.results["forces"] = forces
         self.results["stress"] = stress.flat[[0, 4, 8, 5, 2, 1]]
-        self.results["mgrad"] = mg
+        if mg is not None:
+            self.results["mgrad"] = mg
 
         self._jac_valid = self._radial_valid = jac
         self._mgrad_valid = jac and mgrad

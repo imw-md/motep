@@ -128,8 +128,17 @@ def _time_mtp(
     # Reinitialize radial coefficients if magnetic, since they change size
     if magnetic:
         mtp_data = MagMTPData.from_base(mtp_data)
+        # A plain ``pot.mtp`` carries no magnetic basis, so configure one
+        # (mirroring a real ``.mmtp``) before reinitializing the coefficients.
+        mtp_data.magnetic_basis.type = "BChebyshev"
+        mtp_data.magnetic_basis.max = 3.5
+        mtp_data.magnetic_basis.size = 2
         mtp_data.radial_coeffs = None
         mtp_data.initialize(np.random.default_rng(123))
+        # Give the atoms non-zero spins so the magnetic terms do real work.
+        rng = np.random.default_rng(123)
+        for image in images:
+            image.set_initial_magnetic_moments(rng.uniform(-3.0, 3.0, len(image)))
 
     for atomic_number in images[0].numbers:
         if atomic_number not in species:

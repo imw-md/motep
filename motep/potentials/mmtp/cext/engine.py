@@ -25,7 +25,7 @@ class CExtMagMTPEngine(MagEngineBase):
     but uses compiled C code for better performance in some scenarios.
     """
 
-    def _calculate(
+    def _calculate_raw(
         self,
         atoms: Atoms,
         magmoms: np.ndarray,
@@ -33,109 +33,89 @@ class CExtMagMTPEngine(MagEngineBase):
         jac: bool,
         mgrad: bool,
     ) -> tuple:
+        """Single-pass E/F/stress/mgrad; possible +/-m symmetrization in base class."""
         if not jac:
             return self._calc_mag_run(atoms, magmoms)
         if mgrad:
             return self._calc_mag_train_mgrad(atoms, magmoms)
         return self._calc_mag_train(atoms, magmoms)
 
+    def _prepare_inputs(
+        self, atoms: Atoms, *, jac: bool, mgrad: bool
+    ) -> types.SimpleNamespace:
+        """Build the per-call inputs shared by the three magnetic modes.
+
+        Cleans the basis-data buffers and collects the neighbour data passed
+        to every ``_mmtp_cext.calc_mag_*`` kernel.
+        """
+        self.mbd.clean(jac=jac, mgrad=mgrad)
+        self.rbd.clean(jac=jac, mgrad=mgrad)
+
+        js = self._neighbors
+        itypes = get_types(atoms, self.mtp_data.species)
+
+        return types.SimpleNamespace(
+            js=js,
+            rs=self._get_interatomic_vectors(atoms),
+            itypes=itypes,
+            jtypes=itypes[js],
+        )
+
     def _calc_mag_run(self, atoms: Atoms, magmoms: np.ndarray) -> tuple:
         """Calculate energies, forces, stress, and magnetic gradients for run mode."""
         mtp_data = self.mtp_data
-
-        js = self._neighbors
-        rs = self._get_interatomic_vectors(atoms)
-        magnetic_moments = magmoms
-
-        itypes = get_types(atoms, mtp_data.species)
-        jtypes = itypes[js]
-
-        self.mbd.clean(jac=False, mgrad=False)
-        self.rbd.clean(jac=False, mgrad=False)
+        p = self._prepare_inputs(atoms, jac=False, mgrad=False)
 
         energies, gradient, grad_mag_i, grad_mag_j = _mmtp_cext.calc_mag_run(
-            js,
-            rs,
-            magnetic_moments,
-            itypes,
-            jtypes,
+            p.js,
+            p.rs,
+            magmoms,
+            p.itypes,
+            p.jtypes,
             mtp_data,
             self.mbd,
         )
 
-        forces = _mmtp_cext.calc_forces_from_gradient(gradient, js)
-        mgrad = _mmtp_cext.calc_mgrad_from_gradient(grad_mag_i, grad_mag_j, js)
-        stress = np.einsum("ijk, ijl -> lk", rs, gradient)
+        forces = _mmtp_cext.calc_forces_from_gradient(gradient, p.js)
+        mgrad = _mmtp_cext.calc_mgrad_from_gradient(grad_mag_i, grad_mag_j, p.js)
+        stress = np.einsum("ijk, ijl -> lk", p.rs, gradient)
 
         return energies, forces, stress, mgrad
 
     def _calc_mag_train(self, atoms: Atoms, magmoms: np.ndarray) -> tuple:
-        """Calculate energies, forces, stress, and magnetic gradients for training mode."""
+        """Calculate energies, forces, and stress for training mode."""
         mtp_data = self.mtp_data
-
-        js = self._neighbors
-        rs = self._get_interatomic_vectors(atoms)
-        magnetic_moments = magmoms
-
-        itypes = get_types(atoms, mtp_data.species)
-        jtypes = itypes[js]
-
-        self.mbd.clean(jac=True, mgrad=False)
-        self.rbd.clean(jac=True, mgrad=False)
+        p = self._prepare_inputs(atoms, jac=True, mgrad=False)
 
         energies = _mmtp_cext.calc_mag_train(
-            js,
-            rs,
-            magnetic_moments,
-            itypes,
-            jtypes,
+            p.js,
+            p.rs,
+            magmoms,
+            p.itypes,
+            p.jtypes,
             mtp_data,
             self.rbd,
             self.mbd,
-        )
-
-        # Use the run implementation to get the magnetic gradients,
-        # which is cheap compared to the train call.
-        # Use a throwaway mbd to avoid double-accumulating mbd.vatoms.
-        _tmp_mbd = types.SimpleNamespace(vatoms=np.zeros_like(self.mbd.vatoms))
-        _, _, grad_mag_i, grad_mag_j = _mmtp_cext.calc_mag_run(
-            js,
-            rs,
-            magnetic_moments,
-            itypes,
-            jtypes,
-            mtp_data,
-            _tmp_mbd,
         )
 
         moment_coeffs = mtp_data.moment_coeffs
 
         forces = -np.tensordot(moment_coeffs, self.mbd.dbdris, axes=(0, 0))
         stress = np.tensordot(moment_coeffs, self.mbd.dbdeps, axes=(0, 0))
-        mgrad = _mmtp_cext.calc_mgrad_from_gradient(grad_mag_i, grad_mag_j, js)
 
-        return energies, forces, stress, mgrad
+        return energies, forces, stress, None
 
     def _calc_mag_train_mgrad(self, atoms: Atoms, magmoms: np.ndarray) -> tuple:
         """Calculate energies, forces, stress, and magnetic gradients for train_mgrad mode."""
         mtp_data = self.mtp_data
-
-        js = self._neighbors
-        rs = self._get_interatomic_vectors(atoms)
-        magnetic_moments = magmoms
-
-        itypes = get_types(atoms, mtp_data.species)
-        jtypes = itypes[js]
-
-        self.rbd.clean(jac=True, mgrad=True)
-        self.mbd.clean(jac=True, mgrad=True)
+        p = self._prepare_inputs(atoms, jac=True, mgrad=True)
 
         energies, onsite_mgrad = _mmtp_cext.calc_mag_train_mgrad(
-            js,
-            rs,
-            magnetic_moments,
-            itypes,
-            jtypes,
+            p.js,
+            p.rs,
+            magmoms,
+            p.itypes,
+            p.jtypes,
             mtp_data,
             self.rbd,
             self.mbd,

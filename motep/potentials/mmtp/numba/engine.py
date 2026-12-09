@@ -1,5 +1,7 @@
 """MTP written using numba."""
 
+import types
+
 import numba as nb
 import numpy as np
 import numpy.typing as npt
@@ -37,7 +39,7 @@ from .moment import (
 class NumbaMagMTPEngine(MagEngineBase):
     """MTP Engine based on Numba."""
 
-    def _calculate(
+    def _calculate_raw(
         self,
         atoms: Atoms,
         magmoms: np.ndarray,
@@ -45,48 +47,61 @@ class NumbaMagMTPEngine(MagEngineBase):
         jac: bool,
         mgrad: bool,
     ) -> tuple:
+        """Single-pass E/F/stress/mgrad; possible +/-m symmetrization in base class."""
         if not jac:
             return self._calc_mag_run(atoms, magmoms)
         if mgrad:
             return self._calc_mag_train_mgrad(atoms, magmoms)
         return self._calc_mag_train(atoms, magmoms)
 
-    def _calc_mag_run(self, atoms: Atoms, magmoms: np.ndarray) -> tuple:
+    def _prepare_inputs(
+        self, atoms: Atoms, *, jac: bool, mgrad: bool
+    ) -> types.SimpleNamespace:
+        """Build the per-call inputs shared by the three magnetic modes.
+
+        Cleans the basis-data buffers and collects the neighbour data, the
+        per-species magnetic/on-site bounds, the integer basis selector, and
+        the reshaped radial coefficients used by every ``_calc_mag_*`` kernel.
+        """
         mtp_data = self.mtp_data
+        sc = mtp_data.species_count
+
+        self.mbd.clean(jac=jac, mgrad=mgrad)
+        self.rbd.clean(jac=jac, mgrad=mgrad)
 
         js = self._neighbors
-        rs = self._get_interatomic_vectors(atoms)
-
-        magnetic_moments = magmoms
-
         itypes = get_types(atoms, mtp_data.species)
-        jtypes = itypes[js]
 
-        self.mbd.clean(jac=False, mgrad=False)
-        self.rbd.clean(jac=False, mgrad=False)
+        return types.SimpleNamespace(
+            js=js,
+            rs=self._get_interatomic_vectors(atoms),
+            itypes=itypes,
+            jtypes=itypes[js],
+            mag_basis_type=self._mag_basis_type_int(mtp_data.magnetic_basis.type),
+            mag_min=np.full(sc, mtp_data.magnetic_basis.min, dtype=np.float64),
+            mag_max=np.full(sc, mtp_data.magnetic_basis.max, dtype=np.float64),
+            ons_min=np.full(sc, mtp_data.onsite_basis.min, dtype=np.float64),
+            ons_max=np.full(sc, mtp_data.onsite_basis.max, dtype=np.float64),
+            rc=mtp_data.radial_coeffs.reshape(sc, sc, mtp_data.radial_funcs_count, -1),
+        )
 
-        mag_basis_type = self._mag_basis_type_int(mtp_data.magnetic_basis.type)
-
-        sc = mtp_data.species_count
-        mag_min = np.full(sc, mtp_data.magnetic_basis.min, dtype=np.float64)
-        mag_max = np.full(sc, mtp_data.magnetic_basis.max, dtype=np.float64)
-        ons_min = np.full(sc, mtp_data.onsite_basis.min, dtype=np.float64)
-        ons_max = np.full(sc, mtp_data.onsite_basis.max, dtype=np.float64)
-        rc = mtp_data.radial_coeffs.reshape(sc, sc, mtp_data.radial_funcs_count, -1)
+    def _calc_mag_run(self, atoms: Atoms, magmoms: np.ndarray) -> tuple:
+        mtp_data = self.mtp_data
+        p = self._prepare_inputs(atoms, jac=False, mgrad=False)
 
         energies, lgrads, mgrad_i, mgrad_j = _calc_mag_run(
-            js,
-            rs,
-            magnetic_moments,
-            itypes,
-            jtypes,
+            p.js,
+            p.rs,
+            magmoms,
+            p.itypes,
+            p.jtypes,
             mtp_data.scaling,
-            mag_basis_type,
-            mag_min,
-            mag_max,
+            p.mag_basis_type,
+            p.mag_min,
+            p.mag_max,
             mtp_data.magnetic_basis.size,
-            ons_min,
-            ons_max,
+            p.ons_min,
+            p.ons_max,
             mtp_data.onsite_basis.size,
             mtp_data.radial_basis.min,
             mtp_data.radial_basis.max,
@@ -95,54 +110,35 @@ class NumbaMagMTPEngine(MagEngineBase):
             mtp_data.alpha_index_basic,
             mtp_data.alpha_index_times,
             mtp_data.alpha_moment_mapping,
-            rc,
+            p.rc,
             mtp_data.species_coeffs,
             mtp_data.moment_coeffs,
             self.mbd.vatoms,
         )
 
-        forces = _calc_forces_from_gradient(lgrads, js)
-        stress = np.einsum("ijk, ijl -> lk", rs, lgrads)
-        mgrad = _calc_mgrad_from_gradient(mgrad_i, mgrad_j, js)
+        forces = _calc_forces_from_gradient(lgrads, p.js)
+        stress = np.einsum("ijk, ijl -> lk", p.rs, lgrads)
+        mgrad = _calc_mgrad_from_gradient(mgrad_i, mgrad_j, p.js)
 
         return energies, forces, stress, mgrad
 
     def _calc_mag_train(self, atoms: Atoms, magmoms: np.ndarray) -> tuple:
         mtp_data = self.mtp_data
-
-        js = self._neighbors
-        rs = self._get_interatomic_vectors(atoms)
-
-        magnetic_moments = magmoms
-
-        itypes = get_types(atoms, mtp_data.species)
-        jtypes = itypes[js]
-
-        self.mbd.clean(jac=True, mgrad=False)
-        self.rbd.clean(jac=True, mgrad=False)
-
-        mag_basis_type = self._mag_basis_type_int(mtp_data.magnetic_basis.type)
-
-        sc = mtp_data.species_count
-        mag_min = np.full(sc, mtp_data.magnetic_basis.min, dtype=np.float64)
-        mag_max = np.full(sc, mtp_data.magnetic_basis.max, dtype=np.float64)
-        ons_min = np.full(sc, mtp_data.onsite_basis.min, dtype=np.float64)
-        ons_max = np.full(sc, mtp_data.onsite_basis.max, dtype=np.float64)
-        rc = mtp_data.radial_coeffs.reshape(sc, sc, mtp_data.radial_funcs_count, -1)
+        p = self._prepare_inputs(atoms, jac=True, mgrad=False)
 
         energies = _calc_mag_train(
-            js,
-            rs,
-            magnetic_moments,
-            itypes,
-            jtypes,
+            p.js,
+            p.rs,
+            magmoms,
+            p.itypes,
+            p.jtypes,
             mtp_data.scaling,
-            mag_basis_type,
-            mag_min,
-            mag_max,
+            p.mag_basis_type,
+            p.mag_min,
+            p.mag_max,
             mtp_data.magnetic_basis.size,
-            ons_min,
-            ons_max,
+            p.ons_min,
+            p.ons_max,
             mtp_data.onsite_basis.size,
             mtp_data.radial_basis.min,
             mtp_data.radial_basis.max,
@@ -151,7 +147,7 @@ class NumbaMagMTPEngine(MagEngineBase):
             mtp_data.alpha_index_basic,
             mtp_data.alpha_index_times,
             mtp_data.alpha_moment_mapping,
-            rc,
+            p.rc,
             mtp_data.species_coeffs,
             mtp_data.moment_coeffs,
             self.rbd.values,
@@ -166,79 +162,30 @@ class NumbaMagMTPEngine(MagEngineBase):
             self.mbd.onsite_phi,
         )
 
-        # Use the run implementation to get the magnetic gradients.
-        # This is cheap compared to the train call.
-        _, _, mgrad_i, mgrad_j = _calc_mag_run(
-            js,
-            rs,
-            magnetic_moments,
-            itypes,
-            jtypes,
-            mtp_data.scaling,
-            mag_basis_type,
-            mag_min,
-            mag_max,
-            mtp_data.magnetic_basis.size,
-            ons_min,
-            ons_max,
-            mtp_data.onsite_basis.size,
-            mtp_data.radial_basis.min,
-            mtp_data.radial_basis.max,
-            mtp_data.radial_basis.size,
-            mtp_data.alpha_moments_count,
-            mtp_data.alpha_index_basic,
-            mtp_data.alpha_index_times,
-            mtp_data.alpha_moment_mapping,
-            rc,
-            mtp_data.species_coeffs,
-            mtp_data.moment_coeffs,
-            self.mbd.vatoms.copy(),  # Don't accumulate extra mbd values
-        )
-
         moment_coeffs = mtp_data.moment_coeffs
 
         forces = -np.tensordot(moment_coeffs, self.mbd.dbdris, axes=(0, 0))
         stress = np.tensordot(moment_coeffs, self.mbd.dbdeps, axes=(0, 0))
-        mgrad = _calc_mgrad_from_gradient(mgrad_i, mgrad_j, js)
 
-        return energies, forces, stress, mgrad
+        return energies, forces, stress, None
 
     def _calc_mag_train_mgrad(self, atoms: Atoms, magmoms: np.ndarray) -> tuple:
         mtp_data = self.mtp_data
-
-        js = self._neighbors
-        rs = self._get_interatomic_vectors(atoms)
-
-        magnetic_moments = magmoms
-
-        itypes = get_types(atoms, mtp_data.species)
-        jtypes = itypes[js]
-
-        self.mbd.clean(jac=True, mgrad=True)
-        self.rbd.clean(jac=True, mgrad=True)
-
-        mag_basis_type = self._mag_basis_type_int(mtp_data.magnetic_basis.type)
-
-        sc = mtp_data.species_count
-        mag_min = np.full(sc, mtp_data.magnetic_basis.min, dtype=np.float64)
-        mag_max = np.full(sc, mtp_data.magnetic_basis.max, dtype=np.float64)
-        ons_min = np.full(sc, mtp_data.onsite_basis.min, dtype=np.float64)
-        ons_max = np.full(sc, mtp_data.onsite_basis.max, dtype=np.float64)
-        rc = mtp_data.radial_coeffs.reshape(sc, sc, mtp_data.radial_funcs_count, -1)
+        p = self._prepare_inputs(atoms, jac=True, mgrad=True)
 
         energies, onsite_mgrad = _calc_mag_train_mgrad(
-            js,
-            rs,
-            magnetic_moments,
-            itypes,
-            jtypes,
+            p.js,
+            p.rs,
+            magmoms,
+            p.itypes,
+            p.jtypes,
             mtp_data.scaling,
-            mag_basis_type,
-            mag_min,
-            mag_max,
+            p.mag_basis_type,
+            p.mag_min,
+            p.mag_max,
             mtp_data.magnetic_basis.size,
-            ons_min,
-            ons_max,
+            p.ons_min,
+            p.ons_max,
             mtp_data.onsite_basis.size,
             mtp_data.radial_basis.min,
             mtp_data.radial_basis.max,
@@ -247,7 +194,7 @@ class NumbaMagMTPEngine(MagEngineBase):
             mtp_data.alpha_index_basic,
             mtp_data.alpha_index_times,
             mtp_data.alpha_moment_mapping,
-            rc,
+            p.rc,
             mtp_data.species_coeffs,
             mtp_data.moment_coeffs,
             self.rbd.values,
