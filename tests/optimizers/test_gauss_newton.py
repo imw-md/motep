@@ -164,12 +164,7 @@ def test_options_hierarchy_is_cumulative(data_path: pathlib.Path) -> None:
     mtp.initialize(rng=np.random.default_rng(0))
     with pytest.raises(TypeError, match="rcond"):
         make_optimizer("LM")(loss).optimize(rcond=1e-8)
-    make_optimizer("VarPro")(loss).optimize(
-        maxiter=2,
-        rcond=1e-8,
-        linear_ridge=1e-6,
-        radial_data_normalization=False,
-    )
+    make_optimizer("VarPro")(loss).optimize(maxiter=2, rcond=1e-8, linear_ridge=1e-6)
 
 
 @pytest.mark.parametrize("level", [2, 4])
@@ -185,7 +180,7 @@ def test_lm_reduces_loss(level: int, data_path: pathlib.Path) -> None:
     mtp_data.initialize(rng=np.random.default_rng(0))
     start = loss(mtp_data.parameters)
     optimizer = make_optimizer("LM")(loss)
-    optimizer.optimize(maxiter=30, radial_data_normalization=False)
+    optimizer.optimize(maxiter=30)
     end = loss(mtp_data.parameters)
     assert end <= start
 
@@ -333,17 +328,27 @@ def test_varpro_score_is_true_loss_far_from_projection(
     assert value > 0.0
 
 
-def test_pair_basis_matches_engine(data_path: pathlib.Path) -> None:
-    """Summed pair-basis rows per species pair equal the engine's radial-basis sums."""
+@pytest.mark.parametrize("magnetic", [False, True])
+def test_pair_basis_matches_engine(magnetic: bool, data_path: pathlib.Path) -> None:
+    """Summed pair-basis rows per species pair equal the engine's radial-basis sums.
+
+    With ``time_reversal_average``, the rows hold both signs of the moments, while
+    the engine holds their average.
+    """
     setting = LossSetting(energy_weight=1.0, forces_weight=0.01, stress_weight=0.001)
-    loss, mtp_data = _make_multi_loss(data_path, 4, setting)
+    if magnetic:
+        loss, mtp_data = _make_mag_loss(data_path, 4, setting)
+        mtp_data.optimized = ["species_coeffs", "moment_coeffs", "radial_coeffs"]
+    else:
+        loss, mtp_data = _make_multi_loss(data_path, 4, setting)
     loss.gauss_newton_system(mtp_data.parameters)
     atoms = loss.images[0]
     phi, t_i, t_j = pair_basis(atoms, mtp_data)
     spc = mtp_data.species_count
     sums = np.zeros((spc, spc, phi.shape[1]))
     np.add.at(sums, (t_i, t_j), phi)
-    engine = atoms.calc.engine.get_rbd().values.reshape(sums.shape)
+    n_signs = 2 if magnetic and mtp_data.time_reversal_average else 1
+    engine = n_signs * atoms.calc.engine.get_rbd().values.reshape(sums.shape)
     atol = 1e-10 * np.abs(sums).max()
     np.testing.assert_allclose(sums, engine, rtol=1e-10, atol=atol)
 
@@ -405,11 +410,21 @@ def test_radial_data_normalization_off_without_radial_block(
     assert optimizer.solver.normalizer is None
 
 
-def test_radial_data_normalization_without_species(data_path: pathlib.Path) -> None:
+@pytest.mark.parametrize("magnetic", [False, True])
+def test_radial_data_normalization_without_species(
+    magnetic: bool,
+    data_path: pathlib.Path,
+) -> None:
     """``radial_data_normalization`` runs before the first evaluation sets species."""
     setting = LossSetting(energy_weight=1.0, forces_weight=0.01, stress_weight=0.001)
-    loss, mtp_data = _make_multi_loss(data_path, 4, setting)
-    mtp_data._species = np.zeros(0, dtype=np.int32)
+    if magnetic:
+        loss, mtp_data = _make_mag_loss(data_path, 4, setting)
+        mtp_data.optimized = ["species_coeffs", "moment_coeffs", "radial_coeffs"]
+        mtp_data.initialize(rng=np.random.default_rng(0))
+    else:
+        loss, mtp_data = _make_multi_loss(data_path, 4, setting)
+        mtp_data._species = np.zeros(0, dtype=np.int32)
+    assert mtp_data.species.size == 0
     make_optimizer("VarPro")(loss).optimize(maxiter=2, radial_data_normalization=True)
 
 

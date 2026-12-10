@@ -15,6 +15,8 @@ from ase.neighborlist import neighbor_list
 from numpy.polynomial.chebyshev import chebvander
 
 from motep.optimizers.rescale import fold_contractions
+from motep.potentials.mmtp.base import _ensure_collinear_magmoms
+from motep.potentials.mmtp.data import MAG_BASIS_TYPE_MAP, MagMTPData
 from motep.potentials.mtp.data import MTPData, get_types
 
 _EPS = 1e-12
@@ -30,13 +32,37 @@ def _chebyshev(
     return chebvander((2.0 * x - (lo + hi)) / (hi - lo), size - 1)
 
 
+def _magnetic_factors(
+    m_i: np.ndarray,
+    m_j: np.ndarray,
+    t_i: np.ndarray,
+    t_j: np.ndarray,
+    mtp_data: MagMTPData,
+) -> np.ndarray:
+    """Magnetic factors ``(pairs, mbs²)`` in the ``radial_coeffs`` slot order."""
+    mb = mtp_data.magnetic_basis
+    hi = np.broadcast_to(np.asarray(mb.max, dtype=float), (mtp_data.species_count,))
+    mbs = int(mb.size)
+    packed = MAG_BASIS_TYPE_MAP[mb.type] == MAG_BASIS_TYPE_MAP["ChebyshevEven"]
+    n_terms = 2 * mbs - 1 if packed else mbs
+    b_i = _chebyshev(m_i, n_terms, -hi[t_i], hi[t_i])
+    b_j = _chebyshev(m_j, n_terms, -hi[t_j], hi[t_j])
+    if not packed:
+        return np.einsum("na,nb->nab", b_i, b_j).reshape(m_i.size, -1)
+    pairs = [(i1, o - i1) for o in range(0, n_terms, 2) for i1 in range(o + 1)]
+    return np.stack([b_i[:, i1] * b_j[:, i2] for i1, i2 in pairs], axis=1)
+
+
 def pair_basis(
     atoms: Atoms,
     mtp_data: MTPData,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Radial basis at every neighbor pair of ``atoms`` within the cutoff.
 
-    Rows are the ``radial_coeffs`` basis ``φ`` (Chebyshev times smoothing).
+    Rows are the ``radial_coeffs`` basis ``φ`` (Chebyshev times smoothing, times
+    the magnetic factors for :class:`MagMTPData`). Time-reversal-averaged
+    magnetic types get each pair twice, at ``+m`` and ``-m``, as the engine
+    evaluates it.
 
     Returns
     -------
@@ -51,7 +77,20 @@ def pair_basis(
     t_i, t_j = types[i], types[j]
     smooth = mtp_data.scaling * (r_max - r) ** 2
     phi = _chebyshev(r, int(rb.size), float(rb.min), r_max) * smooth[:, None]
-    return phi, t_i, t_j
+    if not isinstance(mtp_data, MagMTPData):
+        return phi, t_i, t_j
+    mags = _ensure_collinear_magmoms(atoms)
+    signs = [1.0, -1.0] if mtp_data.time_reversal_average else [1.0]
+    blocks = [
+        np.einsum(
+            "nr,nm->nrm",
+            phi,
+            _magnetic_factors(s * mags[i], s * mags[j], t_i, t_j, mtp_data),
+        ).reshape(r.size, -1)
+        for s in signs
+    ]
+    n_rep = len(signs)
+    return np.concatenate(blocks), np.tile(t_i, n_rep), np.tile(t_j, n_rep)
 
 
 def radial_basis_gram(
