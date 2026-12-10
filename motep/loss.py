@@ -486,16 +486,17 @@ class LossFunctionBase(ABC):
         for i in range(self.comm.rank, ncnf, self.comm.size):
             self.images[i].get_potential_energy()
 
-    def _run_jac_calculations(self) -> None:
+    def _run_jac_calculations(self, *, radial: bool = True) -> None:
         """Run Jacobian passes, populating engine basis data on each image."""
         ncnf = len(self.images)
         for i in range(self.comm.rank, ncnf, self.comm.size):
             atoms = self.images[i]
             calc = atoms.calc
             if isinstance(calc, MMTP):
-                calc.compute_jacobian(atoms, mgrad="mgrad" in calc.targets)
+                mgrad = "mgrad" in calc.targets
+                calc.compute_jacobian(atoms, mgrad=mgrad, radial=radial)
             else:
-                calc.compute_jacobian(atoms)
+                calc.compute_jacobian(atoms, radial=radial)
 
     def broadcast_results(self) -> None:
         """Broadcast data."""
@@ -528,7 +529,10 @@ class LossFunctionBase(ABC):
                     engine = calc.engine
                     self.comm.send(engine.mbd, dest=0, tag=i + ncnf)
                     self.comm.send(engine.rbd, dest=0, tag=i + 2 * ncnf)
-                    cache = {"_jac_valid": engine._jac_valid}
+                    cache = {
+                        "_jac_valid": engine._jac_valid,
+                        "_radial_valid": engine._radial_valid,
+                    }
                     if hasattr(engine, "_mgrad_valid"):
                         cache["_mgrad_valid"] = engine._mgrad_valid
                     self.comm.send(cache, dest=0, tag=i + 3 * ncnf)
@@ -753,16 +757,19 @@ class LossFunction(LossFunctionBase):
             atoms.calc.update_parameters(self.mtp_data)
         return self.calc_loss_function()
 
-    def _jacobian_pass(self, parameters: list[float]) -> None:
+    def _jacobian_pass(self, parameters: list[float], *, radial: bool = True) -> None:
         parameters = self.comm.bcast(parameters, root=0)
         self.mtp_data.parameters = parameters
         for atoms in self.images:
             atoms.calc.update_parameters(self.mtp_data)
-        self._run_jac_calculations()
+        self._run_jac_calculations(radial=radial)
 
-    def calc_basis(self, parameters: list[float]) -> float:
-        """Populate engine basis data and return the loss value."""
-        self._jacobian_pass(parameters)
+    def calc_basis(self, parameters: list[float], *, radial: bool = True) -> float:
+        """Populate engine basis data and return the loss value.
+
+        ``radial=False`` may skip the radial-coefficient Jacobian.
+        """
+        self._jacobian_pass(parameters, radial=radial)
         return self._sum_loss()
 
     def jac(self, parameters: list[float]) -> npt.NDArray[np.float64]:
