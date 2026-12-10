@@ -13,20 +13,6 @@ from motep.potentials.mtp.data import MTPData
 logger = logging.getLogger(__name__)
 
 
-def _warn_if_neighbors_below_min_dist(
-    neighbor_vectors: npt.NDArray[np.float64],
-    min_dist: float,
-) -> None:
-    distances = np.linalg.norm(neighbor_vectors, axis=-1)
-    min_distance = np.min(distances)
-    if min_distance < min_dist:
-        logger.warning(
-            "Nearest-neighbor distance (%s A) is smaller than min_dist (%s A).",
-            f"{min_distance:.6f}",
-            f"{min_dist:.6f}",
-        )
-
-
 class ModeBase:
     """Base class for operating modes."""
 
@@ -186,6 +172,7 @@ class EngineWithNeighborlist(ModeBase):
     """Class for getting interatomic vectors and hanling neighbor list."""
 
     static_geometry: bool = False
+    _min_dist_shortfall_warned: float = 0.0
 
     def __init__(self) -> None:
         self.neighbor_list: PrimitiveNeighborList | None = None
@@ -246,11 +233,25 @@ class EngineWithNeighborlist(ModeBase):
         valid_neighbors = self._neighbors >= 0
         neighbor_vectors = interatomic_vectors[valid_neighbors]
         if neighbor_vectors.size:
-            _warn_if_neighbors_below_min_dist(
-                neighbor_vectors,
-                self.mtp_data.radial_basis.min,
-            )
+            self._warn_if_neighbors_below_min_dist(neighbor_vectors)
         return interatomic_vectors
+
+    def _warn_if_neighbors_below_min_dist(
+        self,
+        neighbor_vectors: npt.NDArray[np.float64],
+    ) -> None:
+        """Warn when a neighbor lies further below ``min_dist`` than before."""
+        min_dist = self.mtp_data.radial_basis.min
+        min_distance = np.min(np.linalg.norm(neighbor_vectors, axis=-1))
+        shortfall = min_dist - min_distance
+        if shortfall <= self._min_dist_shortfall_warned:
+            return
+        self._min_dist_shortfall_warned = float(shortfall)
+        logger.warning(
+            "Nearest-neighbor distance (%s A) is smaller than min_dist (%s A).",
+            f"{min_distance:.6f}",
+            f"{min_dist:.6f}",
+        )
 
     def _get_neighbors_and_offsets(self, atoms: Atoms) -> tuple[np.ndarray, np.ndarray]:
         nl = self.neighbor_list
