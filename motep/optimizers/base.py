@@ -106,9 +106,10 @@ class ParallelOptimizerBase(OptimizerBase):
     _OP_JAC = 1
     _OP_BASIS = 2
     _OP_LOSS_JAC = 3
-
     _OP_GATHER = 4
     _OP_STOP = 5
+    _OP_SYSTEM = 6
+    _OP_SYSTEM_LINEAR = 7
 
     def rank0_loss(self, parameters: npt.NDArray[np.float64]) -> float:
         """Evaluate the loss function, signaling workers first.
@@ -148,6 +149,27 @@ class ParallelOptimizerBase(OptimizerBase):
         self.loss.comm.bcast(self._OP_LOSS_JAC, root=0)
         return self.loss.loss_and_jac(parameters)
 
+    def rank0_system(
+        self,
+        parameters: npt.NDArray[np.float64],
+        *,
+        linear: bool = False,
+    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], float]:
+        """Evaluate the Gauss-Newton normal equations, signaling workers first.
+
+        ``linear`` assembles only the linear block (see
+        :meth:`LossFunctionBase.gauss_newton_system`).
+
+        Returns
+        -------
+        tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], float]
+            ``(hess, grad, loss)``.
+
+        """
+        op = self._OP_SYSTEM_LINEAR if linear else self._OP_SYSTEM
+        self.loss.comm.bcast(op, root=0)
+        return self.loss.gauss_newton_system(parameters, linear=linear)
+
     def rank0_gather_data(self) -> None:
         """Gather data to rank 0, signaling workers first."""
         self.loss.comm.bcast(self._OP_GATHER, root=0)
@@ -172,6 +194,9 @@ class ParallelOptimizerBase(OptimizerBase):
                 self.loss.calc_basis(None)
             elif op == self._OP_LOSS_JAC:
                 self.loss.loss_and_jac(None)
+            elif op in {self._OP_SYSTEM, self._OP_SYSTEM_LINEAR}:
+                linear = op == self._OP_SYSTEM_LINEAR
+                self.loss.gauss_newton_system(None, linear=linear)
             elif op == self._OP_GATHER:
                 self.loss.gather_data()
 
