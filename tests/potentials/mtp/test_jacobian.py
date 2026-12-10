@@ -150,3 +150,41 @@ def test_jac_stress(
     print(getattr(jac_anl, coeffs))
 
     np.testing.assert_allclose(jac_nmr, getattr(jac_anl, coeffs), atol=1e-4)
+
+
+@pytest.mark.parametrize("level", [2, 6, 10])
+@pytest.mark.parametrize("engine", ["cext", "numba"])
+def test_linear_jac_matches_full(
+    engine: str,
+    level: int,
+    data_path: pathlib.Path,
+) -> None:
+    """``jac(radial=False)`` gives the full pass's results and linear columns."""
+    atoms = make_atoms(engine, level, data_path)
+    engine_obj = atoms.calc.engine
+    engine_obj.mtp_data.optimized = ["moment_coeffs", "species_coeffs", "radial_coeffs"]
+
+    atoms.calc.compute_jacobian(atoms)
+    results = {k: np.copy(v) for k, v in atoms.calc.results.items()}
+    full = [
+        engine_obj.jac_energy(atoms, radial=False).parameters,
+        engine_obj.jac_forces(atoms, radial=False).parameters,
+        engine_obj.jac_stress(atoms, radial=False).parameters,
+    ]
+
+    atoms.calc.compute_jacobian(atoms, radial=False)
+    for key, value in results.items():
+        np.testing.assert_allclose(atoms.calc.results[key], value, rtol=1e-12)
+    linear = [
+        engine_obj.jac_energy(atoms, radial=False).parameters,
+        engine_obj.jac_forces(atoms, radial=False).parameters,
+        engine_obj.jac_stress(atoms, radial=False).parameters,
+    ]
+    for lin, ref in zip(linear, full, strict=True):
+        np.testing.assert_allclose(lin, ref, rtol=1e-12, atol=1e-14)
+
+    if engine_obj.linear_jac:
+        with pytest.raises(RuntimeError, match="linear-only"):
+            engine_obj.jac_forces(atoms)
+        with pytest.raises(RuntimeError, match="linear-only"):
+            engine_obj.get_rbd()
