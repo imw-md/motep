@@ -55,7 +55,10 @@ class OptimizerBase(ABC):
         if optimized is None:
             optimized = self.optimized_default
         if not all(_ in self.optimized_allowed for _ in optimized):
-            msg = f"Some keywords cannot be optimized with {__name__}."
+            msg = (
+                f"Some keywords cannot be optimized with {__name__}: {optimized}; "
+                f"allowed: {self.optimized_allowed}"
+            )
             raise ValueError(msg)
 
         # add always optimized parameters
