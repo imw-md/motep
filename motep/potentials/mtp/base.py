@@ -324,7 +324,7 @@ class EngineBase(EngineWithNeighborlist):
         """
         self.mtp_data = mtp_data
         if self.mtp_data.species.size == 0:
-            self.mtp_data.species = list(range(self.mtp_data.species_count))
+            self.mtp_data.species = self.mtp_data.effective_species()
         state = mtp_data.basis_state()
         changed = not mtp_data.basis_state_equal(state, self._last_state)
         self._last_state = state
