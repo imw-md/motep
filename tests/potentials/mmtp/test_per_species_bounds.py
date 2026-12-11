@@ -359,6 +359,32 @@ def test_multi_species_array_bounds_can_run(
     assert "energy" in result
 
 
+@pytest.mark.parametrize(
+    "engine_class",
+    [CExtMagMTPEngine, NumbaMagMTPEngine],
+    ids=["cext", "numba"],
+)
+def test_bounds_of_wrong_length_are_rejected(
+    engine_class,
+    data_path: pathlib.Path,
+) -> None:
+    """Per-species bounds must have one entry per species."""
+    from motep.io.mlip.cfg import read_cfg
+    from motep.io.mlip.mtp import read_mtp
+
+    path = data_path / "fitting/crystals/multi/02"
+    mtp_data = MagMTPData.from_base(read_mtp(path / "pot.mtp"))
+    mtp_data.magnetic_basis.type = "BChebyshev"
+    mtp_data.magnetic_basis.size = np.int32(2)
+    mtp_data.magnetic_basis.max = np.full(mtp_data.species_count - 1, 3.5)
+    mtp_data.radial_coeffs = None
+    mtp_data.initialize(np.random.default_rng(0))
+    atoms = read_cfg(path / "out.cfg", index=-1)
+    atoms.set_initial_magnetic_moments(np.zeros(len(atoms)))
+    with pytest.raises(ValueError):  # noqa: PT011
+        engine_class(mtp_data, mode="run").efs(atoms)
+
+
 # ---------------------------------------------------------------------------
 # relax_magnetic_moments with per-species array bounds
 # ---------------------------------------------------------------------------

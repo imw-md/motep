@@ -30,8 +30,19 @@ static PyArrayObject *extract_bound_array(PyObject *obj, int species_count)
         PyErr_SetString(PyExc_ValueError, "extract_bound_array: bound object is NULL");
         return NULL;
     }
-    if (PyArray_Check(obj))
-        return (PyArrayObject *)PyArray_FROM_OTF(obj, NPY_DOUBLE, NPY_ARRAY_IN_ARRAY);
+    if (PyArray_Check(obj) && PyArray_NDIM((PyArrayObject *)obj) > 0)
+    {
+        PyArrayObject *arr = (PyArrayObject *)PyArray_FROM_OTF(obj, NPY_DOUBLE, NPY_ARRAY_IN_ARRAY);
+        if (arr && (PyArray_NDIM(arr) != 1 || PyArray_DIM(arr, 0) != species_count))
+        {
+            PyErr_Format(PyExc_ValueError,
+                         "per-species bound has shape %ld, expected (%d,)",
+                         (long)PyArray_SIZE(arr), species_count);
+            Py_DECREF(arr);
+            return NULL;
+        }
+        return arr;
+    }
 
     double val = PyFloat_AsDouble(obj);
     if (val == -1.0 && PyErr_Occurred())
