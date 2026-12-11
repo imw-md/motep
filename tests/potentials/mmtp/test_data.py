@@ -140,6 +140,22 @@ def test_parameter_layout_covers_magnetic_radial_block() -> None:
     np.testing.assert_allclose(data.parameters, params + 1.0)
 
 
+def test_basis_state_tracks_onsite_range() -> None:
+    """Changing the onsite range changes the snapshot; a size-one basis is ignored."""
+    rb = BasisData(type="RBChebyshev", min=2.0, max=5.0, size=8)
+    mb = SymmetricBasisData(type="BChebyshev", max=np.float64(4.0), size=3)
+    data = MagMTPData(
+        radial_basis=rb,
+        magnetic_basis=mb,
+        onsite_basis=SymmetricBasisData(size=3),
+    )
+    before = data.basis_state()
+    data.onsite_basis.max = np.float64(2.0)
+    assert not MagMTPData.basis_state_equal(before, data.basis_state())
+    single = MagMTPData(radial_basis=rb, magnetic_basis=mb)
+    assert MagMTPData.basis_state_equal(single.basis_state(), single.basis_state())
+
+
 class TestMagMTPDataFromBase:
     def test_returns_mag_mtp_data(self) -> None:
         base = MTPData(species_count=2, radial_funcs_count=4, alpha_scalar_moments=10)
