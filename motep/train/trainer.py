@@ -7,12 +7,14 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from ase import Atoms
+from ase.neighborlist import neighbor_list
 
 from motep.io.mlip.mtp import read_mtp, write_mtp
 from motep.io.utils import get_dummy_species, read_images
 from motep.loss import ErrorPrinter, LossFunction, LossFunctionBase, LossSetting
 from motep.optimizers import make_optimizer
 from motep.parallel import DummyMPIComm, world
+from motep.potentials.mmtp.base import _ensure_collinear_magmoms
 from motep.potentials.mtp.data import MTPData
 from motep.utils import measure_time
 
@@ -37,6 +39,7 @@ class Trainer:
         steps: list[dict] | None = None,
         *,
         update_mindist: bool = False,
+        update_maxmagmom: bool = False,
         relax_magmoms: bool | None = None,
         comm: DummyMPIComm = world,
     ) -> None:
@@ -60,6 +63,9 @@ class Trainer:
             MPI.Comm object.
         update_mindist : bool (optional)
             Whether to update min_dist of the MTP potential before training.
+        update_maxmagmom : bool (optional)
+            Whether to update the maximum magnetic moment of the magnetic MTP
+            potential before training.
         relax_magmoms : bool or None (optional)
             Whether to relax magnetic moments.  ``None`` uses mode-based default.
 
@@ -76,13 +82,33 @@ class Trainer:
         self.steps = steps or [{"method": "minimize"}]
         self.comm = comm
         self.should_update_mindist = update_mindist
+        self.should_update_maxmagmom = update_maxmagmom
         self.relax_magmoms = relax_magmoms
 
         self.loss_history: list[list[float]] = []
 
     def update_mindist(self, images: list[Atoms]) -> None:
-        """Update min_dist of the MTP potential."""
-        self.mtp_data.min_dist = np.min([_.get_all_distances(mic=True) for _ in images])
+        """Set ``radial_basis.min`` just below the shortest interatomic distance.
+
+        Distances to periodic images within ``radial_basis.max`` count. Without
+        any neighbors, the bound is kept.
+        """
+        cutoff = self.mtp_data.radial_basis.max
+        dists = [neighbor_list("d", atoms, cutoff) for atoms in images]
+        dists = np.concatenate([np.empty(0), *dists])
+        if dists.size:
+            self.mtp_data.radial_basis.min = dists.min() * 0.99
+
+    def update_maxmagmom(self, images: list[Atoms]) -> None:
+        """Set the magnetic basis ``max`` to 1.01 times the largest moment."""
+        largest = 0.0
+        for atoms in images:
+            results = atoms.calc.results if atoms.calc is not None else {}
+            moms = _ensure_collinear_magmoms(atoms, results.get("magmoms"))
+            if moms.size:
+                largest = max(largest, np.abs(moms).max())
+        if largest > 0.0:
+            self.mtp_data.magnetic_basis.max = largest * 1.01
 
     def train(self, images: list[Atoms]) -> LossFunctionBase:
         """Train.
@@ -100,6 +126,8 @@ class Trainer:
         """
         if self.should_update_mindist:
             self.update_mindist(images)
+        if self.should_update_maxmagmom:
+            self.update_maxmagmom(images)
 
         self.loss_history = []
 
@@ -181,6 +209,7 @@ def train_from_setting(filename_setting: str, comm: DummyMPIComm) -> None:
         loss=setting.loss,
         steps=setting.steps,
         update_mindist=setting.update_mindist,
+        update_maxmagmom=setting.update_maxmagmom,
         relax_magmoms=setting.common.relax_magmoms,
         comm=comm,
     )
