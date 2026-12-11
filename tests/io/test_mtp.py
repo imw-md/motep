@@ -83,3 +83,26 @@ def test_alpha_index_times(level: int, data_path: pathlib.Path) -> None:
     mtp_data = read_mtp(path / "initial.mtp")
     assert mtp_data.alpha_index_times.ndim == 2
     assert mtp_data.alpha_index_times.shape[-1] == 4
+
+
+def test_read_mmtp_with_magnetic_keys_in_radial_section(data_path: pathlib.Path) -> None:
+    """Older files list ``min_mag``/``max_mag``/``mag_basis_size`` with the radial basis."""
+    path = data_path / "original/mag"
+    legacy, current = read_mmtp(path / "02_legacy.mmtp"), read_mmtp(path / "02.mmtp")
+    assert legacy.radial_basis.size == current.radial_basis.size
+    assert legacy.magnetic_basis.size == current.magnetic_basis.size
+    np.testing.assert_array_equal(legacy.radial_coeffs, current.radial_coeffs)
+
+
+def test_mmtp_roundtrip_keeps_size_one_magnetic_basis(
+    data_path: pathlib.Path,
+    tmp_path: pathlib.Path,
+) -> None:
+    """A size-one magnetic basis is written, so the file reads back as magnetic."""
+    data = read_mmtp(data_path / "original/mag/02.mmtp")
+    data.magnetic_basis.size = np.int32(1)
+    data.radial_coeffs = data.radial_coeffs[..., :1, :1]
+    write_mtp(tmp_path / "pot.mmtp", data)
+    back = read_mtp(tmp_path / "pot.mmtp")
+    assert back.magnetic_basis.size == 1
+    assert back.radial_coeffs.shape == data.radial_coeffs.shape
