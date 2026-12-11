@@ -151,7 +151,7 @@ def test_forces(
 
     f = -1.0 * (ep - em) / (2.0 * dx)
 
-    assert forces_ref[0, 0] == pytest.approx(f, abs=1e-4)
+    assert forces_ref[0, 0] == pytest.approx(float(f), abs=1e-4)
 
 
 @pytest.mark.parametrize("level", [2, 4, 6, 8, 10])
