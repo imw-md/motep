@@ -54,14 +54,19 @@ class MagMTPData(MTPData):
     )
 
     def basis_state(self) -> tuple:
-        """Extend the base snapshot with the magnetic-basis descriptor."""
-        mb = self.magnetic_basis
+        """Extend the base snapshot with the magnetic and onsite basis descriptors.
+
+        A size-one onsite basis is a constant, so its range is left out.
+        """
+        mb, ob = self.magnetic_basis, self.onsite_basis
+        onsite = (ob.type, _copy_array(ob.max), int(ob.size)) if ob.size > 1 else ()
         return (
             *super().basis_state(),
             mb.type,
             _copy_array(mb.min),
             _copy_array(mb.max),
             int(mb.size),
+            *onsite,
         )
 
     @classmethod
