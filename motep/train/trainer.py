@@ -7,13 +7,15 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from ase import Atoms
+from ase.neighborlist import neighbor_list
 
 from motep.io.mlip.mtp import read_mtp, write_mtp
 from motep.io.utils import get_dummy_species, read_images
 from motep.loss import ErrorPrinter, LossFunction, LossFunctionBase, LossSetting
 from motep.optimizers import make_optimizer
 from motep.parallel import DummyMPIComm, world
-from motep.potentials.mtp.data import MTPData, get_types
+from motep.potentials.mmtp.base import _ensure_collinear_magmoms
+from motep.potentials.mtp.data import MTPData
 from motep.utils import measure_time
 
 from .setting import load_setting_train
@@ -86,43 +88,27 @@ class Trainer:
         self.loss_history: list[list[float]] = []
 
     def update_mindist(self, images: list[Atoms]) -> None:
-        """Update min_dist of the MTP potential."""
-        min_dist = np.inf
-        for atoms in images:
-            with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-                d = atoms.get_all_distances(mic=atoms.pbc.any())
-            np.fill_diagonal(d, np.inf)
-            min_dist = min(min_dist, d.min())
-        self.mtp_data.radial_basis.min = min_dist * 0.99
+        """Set ``radial_basis.min`` just below the shortest interatomic distance.
+
+        Distances to periodic images within ``radial_basis.max`` count. Without
+        any neighbors, the bound is kept.
+        """
+        cutoff = self.mtp_data.radial_basis.max
+        dists = [neighbor_list("d", atoms, cutoff) for atoms in images]
+        dists = np.concatenate([np.empty(0), *dists])
+        if dists.size:
+            self.mtp_data.radial_basis.min = dists.min() * 0.99
 
     def update_maxmagmom(self, images: list[Atoms]) -> None:
-        """Update the maximum magnetic moment of the magnetic MTP potential.
-
-        The existing shape of ``max`` is preserved: if ``max`` is a scalar, it
-        is updated with the global maximum over all species; if ``max`` is a
-        per-species array, species present in ``images`` are updated with their
-        respective maxima.
-        """
-        species = list(self.mtp_data.species)
-        seen_max = np.zeros(len(species))
-        seen = np.zeros(len(species), dtype=bool)
+        """Set the magnetic basis ``max`` to 1.01 times the largest moment."""
+        largest = 0.0
         for atoms in images:
-            moms = np.abs(atoms.get_magnetic_moments())
-            types = get_types(atoms, species)
-            np.maximum.at(seen_max, types, moms)
-            seen[types] = True
-        seen_max *= 1.01
-        basis = self.mtp_data.magnetic_basis
-        current = basis.max
-        if np.ndim(current) == 0:
-            # Scalar: keep scalar, use the global maximum.
-            if seen.any():
-                basis.max = seen_max[seen].max()
-        else:
-            # Per-species array: update only species present in `images`.
-            updated = np.array(current, dtype=np.float64)
-            updated[seen] = seen_max[seen]
-            basis.max = updated
+            results = atoms.calc.results if atoms.calc is not None else {}
+            moms = _ensure_collinear_magmoms(atoms, results.get("magmoms"))
+            if moms.size:
+                largest = max(largest, np.abs(moms).max())
+        if largest > 0.0:
+            self.mtp_data.magnetic_basis.max = largest * 1.01
 
     def train(self, images: list[Atoms]) -> LossFunctionBase:
         """Train.
