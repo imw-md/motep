@@ -62,6 +62,15 @@ class TestMTPDataInitialize:
         data.initialize(rng)
         np.testing.assert_array_equal(data.species_coeffs, sc_before)
 
+    def test_radial_blocks_near_unit_norm(self) -> None:
+        """Each radial block has unit norm in expectation."""
+        rbs = 4
+        data = _make_mtp_data(rfc=3, rbs=rbs)
+        data.initialize(np.random.default_rng(4))
+        assert np.max(np.abs(data.radial_coeffs)) <= np.sqrt(3.0 / rbs)
+        norms_sq = np.sum(data.radial_coeffs**2, axis=3)
+        assert np.mean(norms_sq) == pytest.approx(1.0, abs=0.4)
+
 
 class TestMTPDataParameters:
     def test_roundtrip(self) -> None:
