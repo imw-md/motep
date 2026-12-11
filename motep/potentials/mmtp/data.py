@@ -76,64 +76,10 @@ class MagMTPData(MTPData):
             rbs_combined = self.radial_basis.size * mbs * mbs
             self.radial_coeffs = rng.uniform(-0.1, +0.1, (spc, spc, rfc, rbs_combined))
 
-    @property
-    def parameters(self) -> np.ndarray:
-        """Serialized parameters."""
-        tmp = []
-        if "scaling" in self.optimized:
-            tmp.append(np.atleast_1d(self.scaling))
-        if "moment_coeffs" in self.optimized:
-            tmp.append(self.moment_coeffs)
-        if "species_coeffs" in self.optimized:
-            tmp.append(self.species_coeffs)
-        if "radial_coeffs" in self.optimized:
-            tmp.append(self.radial_coeffs.flat)
-        return np.hstack(tmp)
-
-    @parameters.setter
-    def parameters(self, parameters: list[float]) -> None:
-        """Update data in the .mtp file.
-
-        Parameters
-        ----------
-        parameters : list[float]
-            MTP parameters.
-
-        """
-        species_count = self.species_count
-        rfc = self.radial_funcs_count
+    def _block_shapes(self) -> dict[str, tuple[int, ...]]:
+        """Shapes of all parameter blocks, with the combined magnetic radial size."""
+        shapes = super()._block_shapes()
+        spc, rfc = self.species_count, self.radial_funcs_count
         nrb = self.radial_basis.size * self.magnetic_basis.size**2
-        asm = self.alpha_scalar_moments
-
-        n = 0
-        if "scaling" in self.optimized:
-            self.scaling = parameters[n]
-            n += 1
-        if "moment_coeffs" in self.optimized:
-            self.moment_coeffs = parameters[n : asm + n]
-            n += asm
-        if "species_coeffs" in self.optimized:
-            self.species_coeffs = parameters[n : n + species_count]
-            n += species_count
-        if "radial_coeffs" in self.optimized:
-            total_radial = parameters[n:]
-            shape = species_count, species_count, rfc, nrb
-            self.radial_coeffs = np.array(total_radial).reshape(shape)
-
-    @property
-    def number_of_parameters_optimized(self) -> int:
-        """Get number of parameters optimized."""
-        species_count = self.species_count
-        rfc = self.radial_funcs_count
-        nrb = self.radial_basis.size * self.magnetic_basis.size**2
-        asm = self.alpha_scalar_moments
-        n = 0
-        if "scaling" in self.optimized:
-            n += 1
-        if "moment_coeffs" in self.optimized:
-            n += asm
-        if "species_coeffs" in self.optimized:
-            n += species_count
-        if "radial_coeffs" in self.optimized:
-            n += species_count * species_count * rfc * nrb
-        return n
+        shapes["radial_coeffs"] = (spc, spc, rfc, nrb)
+        return shapes

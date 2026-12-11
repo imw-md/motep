@@ -38,9 +38,16 @@ class FakeComm:
         return self._store[tag].popleft()
 
 
-def _make_engine(mbd, rbd, *, jac_valid, mgrad_valid=_MISSING):
-    """Build a minimal engine stand-in with the attributes gather_data reads."""
-    engine = SimpleNamespace(mbd=mbd, rbd=rbd, _jac_valid=jac_valid)
+def _make_engine(mbd, rbd, *, jac_valid, radial_valid=None, mgrad_valid=_MISSING):
+    """Build a minimal engine stand-in with the attributes gather_data reads.
+
+    ``radial_valid`` defaults to ``jac_valid`` (a full, non-linear-only pass).
+    """
+    if radial_valid is None:
+        radial_valid = jac_valid
+    engine = SimpleNamespace(
+        mbd=mbd, rbd=rbd, _jac_valid=jac_valid, _radial_valid=radial_valid
+    )
     if mgrad_valid is not _MISSING:
         engine._mgrad_valid = mgrad_valid
     return engine
@@ -108,7 +115,26 @@ def test_gather_data_transfers_valid_flags() -> None:
     assert engine.mbd is prod_mbd
     assert engine.rbd is prod_rbd
     assert engine._jac_valid is True
+    assert engine._radial_valid is True
     assert engine._mgrad_valid is True
+
+
+def test_gather_data_transfers_linear_only_flag() -> None:
+    """A linear-only worker jac must land on root without radial data."""
+    producer = [
+        _make_engine(None, None, jac_valid=True, radial_valid=False),
+        _make_engine(object(), object(), jac_valid=True, radial_valid=False),
+    ]
+    consumer = [
+        _make_engine(None, None, jac_valid=False),
+        _make_engine("stale", "stale", jac_valid=True, radial_valid=True),
+    ]
+
+    images = _transfer(producer_engines=producer, consumer_engines=consumer)
+    engine = images[1].calc.engine
+
+    assert engine._jac_valid is True
+    assert engine._radial_valid is False
 
 
 def test_gather_data_nonmagnetic_engine_has_no_mgrad_flag() -> None:
