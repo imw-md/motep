@@ -109,13 +109,17 @@ def _set_basis_bound(
     current_basis: dict | None,
     data: dict,
 ) -> None:
-    """Route a min/max/size key to the correct basis dict."""
-    if current_basis is not None:
-        target = current_basis
-    elif "mag" in key:
+    """Route a min/max/size key to the correct basis dict.
+
+    Qualified keys (``min_mag``, ``min_dist``, ...) name their basis, also when
+    they appear in another basis section as in older files.
+    """
+    if "mag" in key:
         target = data["magnetic_basis"]
     elif "dist" in key or "radial" in key:
         target = data["radial_basis"]
+    elif current_basis is not None:
+        target = current_basis
     else:
         return
     if "min" in key:
@@ -230,12 +234,13 @@ def _write_basis_sections(fd: TextIO, data_dict: dict) -> None:
         ("onsite_basis", "onsite_basis_type"),
     ]:
         basis = data_dict.get(basis_key, {})
-        if basis and basis.get("size", 1) > 1:
-            fd.write(f"{type_key} = {basis['type']}\n")
-            if "min" in basis:
-                fd.write(f"\tmin = {_format_value(basis['min'])}\n")
-            fd.write(f"\tmax = {_format_value(basis['max'])}\n")
-            fd.write(f"\tsize = {_format_value(basis['size'])}\n")
+        if not basis or (basis_key == "onsite_basis" and basis.get("size", 1) == 1):
+            continue
+        fd.write(f"{type_key} = {basis['type']}\n")
+        if "min" in basis:
+            fd.write(f"\tmin = {_format_value(basis['min'])}\n")
+        fd.write(f"\tmax = {_format_value(basis['max'])}\n")
+        fd.write(f"\tsize = {_format_value(basis['size'])}\n")
 
 
 def _write_mtp_file(file: os.PathLike, data_dict: dict) -> None:
