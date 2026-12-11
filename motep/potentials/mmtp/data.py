@@ -74,7 +74,9 @@ class MagMTPData(MTPData):
             rfc = self.radial_funcs_count
             mbs = self.magnetic_basis.size
             rbs_combined = self.radial_basis.size * mbs * mbs
-            self.radial_coeffs = rng.uniform(-0.1, +0.1, (spc, spc, rfc, rbs_combined))
+            bound = np.sqrt(3.0 / rbs_combined)  # mean ‖c‖² ≈ 1
+            shape = (spc, spc, rfc, rbs_combined)
+            self.radial_coeffs = rng.uniform(-bound, +bound, shape)
 
     @property
     def parameters(self) -> np.ndarray:

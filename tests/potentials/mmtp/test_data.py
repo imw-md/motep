@@ -45,6 +45,15 @@ class TestMagMTPDataInitialize:
         data.initialize(rng)
         np.testing.assert_array_equal(data.species_coeffs, sc_before)
 
+    def test_radial_blocks_near_unit_norm(self) -> None:
+        """Each radial block has unit norm in expectation."""
+        rbs, mbs = 2, 2
+        data = _make_mag_mtp_data(rfc=2, rbs=rbs, mbs=mbs)
+        data.initialize(np.random.default_rng(3))
+        assert np.max(np.abs(data.radial_coeffs)) <= np.sqrt(3.0 / (rbs * mbs**2))
+        norms_sq = np.sum(data.radial_coeffs**2, axis=3)
+        assert np.mean(norms_sq) == pytest.approx(1.0, abs=0.4)
+
 
 class TestMagMTPDataFromBase:
     def test_returns_mag_mtp_data(self) -> None:
