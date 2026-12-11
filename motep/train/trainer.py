@@ -16,7 +16,7 @@ from motep.optimizers import make_optimizer
 from motep.parallel import DummyMPIComm, world
 from motep.potentials.mmtp.base import _ensure_collinear_magmoms
 from motep.potentials.mmtp.data import MagMTPData
-from motep.potentials.mtp.data import MTPData
+from motep.potentials.mtp.data import MTPData, get_types
 from motep.utils import measure_time
 
 from .setting import load_setting_train
@@ -101,15 +101,25 @@ class Trainer:
             self.mtp_data.radial_basis.min = dists.min() * 0.99
 
     def update_maxmagmom(self, images: list[Atoms]) -> None:
-        """Set the magnetic basis ``max`` to 1.01 times the largest moment."""
-        largest = 0.0
+        """Set the magnetic basis ``max`` to 1.01 times the largest moment.
+
+        A per-species ``max`` is set per species, for species with a nonzero moment.
+        """
+        largest = np.zeros(self.mtp_data.species_count)
         for atoms in images:
             results = atoms.calc.results if atoms.calc is not None else {}
             moms = _ensure_collinear_magmoms(atoms, results.get("magmoms"))
-            if moms.size:
-                largest = max(largest, np.abs(moms).max())
-        if largest > 0.0:
-            self.mtp_data.magnetic_basis.max = largest * 1.01
+            types = get_types(atoms, self.mtp_data.effective_species())
+            np.maximum.at(largest, types, np.abs(moms))
+        basis = self.mtp_data.magnetic_basis
+        if np.ndim(basis.max) == 0:
+            if largest.max() > 0.0:
+                basis.max = largest.max() * 1.01
+            return
+        updated = np.array(basis.max, dtype=np.float64)
+        seen = largest > 0.0
+        updated[seen] = largest[seen] * 1.01
+        basis.max = updated
 
     def train(self, images: list[Atoms]) -> LossFunctionBase:
         """Train.

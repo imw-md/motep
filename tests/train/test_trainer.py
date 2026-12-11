@@ -13,7 +13,7 @@ from motep.train.trainer import Trainer
 
 def _mag_data() -> MagMTPData:
     data = MagMTPData(magnetic_basis=BasisData(max=5.0))
-    data.species_count = 2
+    data.species = [26, 28]
     return data
 
 
@@ -39,6 +39,27 @@ def test_update_maxmagmom(magmoms: np.ndarray, *, as_result: bool) -> None:
     """``max`` becomes 1.01 times the largest moment magnitude."""
     data = _mag_data()
     Trainer(data, seed=0).update_maxmagmom([_fe_ni(magmoms, as_result=as_result)])
+    np.testing.assert_allclose(data.magnetic_basis.max, 1.01 * 2.0)
+
+
+def test_update_maxmagmom_per_species() -> None:
+    """A per-species ``max`` is set per species; species without moments keep theirs."""
+    data = _mag_data()
+    data.magnetic_basis.max = np.array([5.0, 4.0])
+    trainer = Trainer(data, seed=0)
+    trainer.update_maxmagmom([_fe_ni(np.array([-2.0, 1.0, 1.5]))])
+    np.testing.assert_allclose(data.magnetic_basis.max, [1.01 * 2.0, 1.01 * 1.0])
+    trainer.update_maxmagmom([_fe_ni(np.array([-2.0, 0.0, 1.5]))])
+    np.testing.assert_allclose(data.magnetic_basis.max, [1.01 * 2.0, 1.01 * 1.0])
+
+
+def test_update_maxmagmom_without_species() -> None:
+    """Without ``species``, atomic numbers are read as type indices."""
+    data = MagMTPData(magnetic_basis=BasisData(max=5.0))
+    data.species_count = 2
+    atoms = Atoms(numbers=[0, 1, 0], positions=[[0, 0, 0], [2, 0, 0], [4, 0, 0]])
+    atoms.calc = SinglePointCalculator(atoms, magmoms=np.array([-2.0, 1.0, 1.5]))
+    Trainer(data, seed=0).update_maxmagmom([atoms])
     np.testing.assert_allclose(data.magnetic_basis.max, 1.01 * 2.0)
 
 
