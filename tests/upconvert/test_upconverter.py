@@ -41,7 +41,7 @@ def test_upconvert(src_level: int, dst_level: int, data_path: Path) -> None:
 
 
 @pytest.mark.skipif(not _numba_available, reason="numba not available")
-@pytest.mark.parametrize("basis_type", ["BChebyshev", "BChebyshevEven"])
+@pytest.mark.parametrize("basis_type", ["BChebyshev", "BChebyshevEven", "ChebyshevEven"])
 def test_upconvert_mag_growing_mbs(basis_type: str, data_path: Path) -> None:
     """Energy is preserved when only mbs grows (mbs=2 -> mbs=3)."""
     mag_path = data_path / "original/mag"
@@ -83,3 +83,37 @@ def test_upconvert_mag(src_level: int, dst_level: int, data_path: Path) -> None:
     src_energy = src_mtp.efs(atoms)["energy"]
     dst_energy = dst_mtp.efs(atoms)["energy"]
     assert dst_energy == pytest.approx(src_energy)
+
+
+@pytest.mark.skipif(not _numba_available, reason="numba not available")
+def test_upconvert_grows_onsite_basis(data_path: Path) -> None:
+    """An onsite expansion is kept when the template has a size-one onsite basis."""
+    mag_path = data_path / "original/mag"
+    src_dat = read_mmtp(mag_path / "04_onsite.mmtp")
+    dst_dat = read_mmtp(mag_path / "06.mmtp")
+    upconvert(src_dat, dst_dat)
+    assert dst_dat.onsite_basis.size == src_dat.onsite_basis.size
+    atoms = read_cfg(mag_path / "mag.cfg", index=-1)
+    src_energy = NumbaMagMTPEngine(src_dat, mode="run").efs(atoms)["energy"]
+    dst_energy = NumbaMagMTPEngine(dst_dat, mode="run").efs(atoms)["energy"]
+    assert dst_energy == pytest.approx(src_energy)
+
+
+def test_upconvert_keeps_onsite_range_of_template(data_path: Path) -> None:
+    """A source without onsite expansion leaves the template's onsite range."""
+    mag_path = data_path / "original/mag"
+    dst_dat = read_mmtp(mag_path / "06_onsite.mmtp")
+    expected = dst_dat.onsite_basis.max
+    upconvert(read_mmtp(mag_path / "04.mmtp"), dst_dat)
+    np.testing.assert_array_equal(dst_dat.onsite_basis.max, expected)
+
+
+def test_upconvert_extends_per_species_bounds(data_path: Path) -> None:
+    """Per-species bounds get an entry for each added species, from the template."""
+    mag_path = data_path / "original/mag"
+    src_dat = read_mmtp(mag_path / "02.mmtp")
+    src_dat.magnetic_basis.max = np.array([3.0])
+    dst_dat = read_mmtp(mag_path / "02.mmtp")
+    dst_dat.species_count = 2
+    upconvert(src_dat, dst_dat)
+    np.testing.assert_array_equal(dst_dat.magnetic_basis.max, [3.0, 3.5])
