@@ -83,13 +83,13 @@ class MagMomentBasisData(MagModeBase, MomentBasisData):
         obs = mtp_data.onsite_basis.size
 
         self.vatoms = np.full((asm, natoms), np.nan)
+        self.onsite_phi = np.full((natoms, obs), np.nan)
         if "train" in self.mode:
             self.dbdris = np.full((asm, natoms, 3), np.nan)
             self.dbdeps = np.full((asm, 3, 3), np.nan)
             self.dvdcs = np.full((spc, spc, rfc, nrb, natoms), np.nan)
             self.dgdcs = np.full((spc, spc, rfc, nrb, natoms, 3), np.nan)
             self.dsdcs = np.full((spc, spc, rfc, nrb, 3, 3), np.nan)
-            self.onsite_phi = np.full((natoms, obs), np.nan)
 
         if self.mode == "train_mgrad":
             self.dbdmis = np.full((asm, natoms), np.nan)
@@ -320,6 +320,30 @@ class MagEngineBase(TimeReversalSymmetryMixin, MagModeBase, EngineBase):
             moment_coeffs=self.mbd.values.copy(),
             species_coeffs=dedsc.ravel(),
             radial_coeffs=self.mbd.dedcs.copy() if radial else None,
+            optimized=optimized,
+        )
+
+    def jac_energies(self, atoms: Atoms, *, radial: bool = True) -> Jacobian:
+        """Calculate the Jacobian of the per-atom energies with respect to parameters.
+
+        `jac.parameters` have the shape of `(nparams, natoms)`.
+
+        """
+        optimized = self._jac_optimized(radial=radial, linear_needs_jac=False)
+        spc = self.mtp_data.species_count
+        obs = self.mtp_data.onsite_basis.size
+        number_of_atoms = len(atoms)
+        itypes = get_types(atoms, self.mtp_data.species)
+
+        dvdsc = np.zeros((spc, obs, number_of_atoms))
+        for i, itype in enumerate(itypes):
+            dvdsc[itype, :, i] = self.mbd.onsite_phi[i]
+
+        return Jacobian(
+            scaling=np.zeros((1, number_of_atoms)),
+            moment_coeffs=self.mbd.vatoms,
+            species_coeffs=dvdsc.reshape(spc * obs, number_of_atoms),
+            radial_coeffs=self.mbd.dvdcs if radial else None,
             optimized=optimized,
         )
 

@@ -33,15 +33,16 @@ void calc_mag_run(
     double *gradient,
     double *grad_mag_i,
     double *grad_mag_j,
-    double *mbd_vatoms)
+    double *mbd_vatoms,
+    double *onsite_phi,
+    double *onsite_mgrad)
 {
     int rbs = rad_basis_size;
     int mbs = mag_basis_size;
     int nrb = rbs * mbs * mbs;
     int obs = onsite_basis_size;
 
-    /* --- Onsite energy (store per-atom gradient locally, baked below) --- */
-    double *_onsite_mgrad = (double *)calloc(n_atoms, sizeof(double));
+    /* --- Onsite energy; its gradient is added after the neighbor reduction --- */
     double *phi = (double *)malloc(obs * sizeof(double));
     double *dphi = (double *)malloc(obs * sizeof(double));
     for (int i = 0; i < n_atoms; i++)
@@ -49,11 +50,13 @@ void calc_mag_run(
         int itype = itypes[i];
         calc_onsite_basis(ms[i], obs, min_onsite[itype], max_onsite[itype], phi, dphi);
         energies[i] = 0.0;
+        onsite_mgrad[i] = 0.0;
         for (int k = 0; k < obs; k++)
         {
             double c = species_coeffs[itype * obs + k];
             energies[i] += c * phi[k];
-            _onsite_mgrad[i] += c * dphi[k];
+            onsite_mgrad[i] += c * dphi[k];
+            onsite_phi[i * obs + k] = phi[k];
         }
     }
     free(phi);
@@ -195,11 +198,6 @@ void calc_mag_run(
         free(moment_jac_mis);
         free(moment_jac_mjs);
     }
-
-    /* Bake onsite mgrad into grad_mag_i[i, 0] (matches numba convention) */
-    for (int i = 0; i < n_atoms; i++)
-        grad_mag_i[i * n_neighbors + 0] += _onsite_mgrad[i];
-    free(_onsite_mgrad);
 }
 
 /* ==========================================================================

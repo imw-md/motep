@@ -66,7 +66,7 @@ class CExtMagMTPEngine(MagEngineBase):
         mtp_data = self.mtp_data
         p = self._prepare_inputs(atoms, jac=False, mgrad=False)
 
-        energies, gradient, grad_mag_i, grad_mag_j = _mmtp_cext.calc_mag_run(
+        energies, gradient, grad_mag_i, grad_mag_j, onsite_mgrad = _mmtp_cext.calc_mag_run(
             p.js,
             p.rs,
             magmoms,
@@ -78,6 +78,7 @@ class CExtMagMTPEngine(MagEngineBase):
 
         forces = _mmtp_cext.calc_forces_from_gradient(gradient, p.js)
         mgrad = _mmtp_cext.calc_mgrad_from_gradient(grad_mag_i, grad_mag_j, p.js)
+        mgrad += onsite_mgrad
         stress = np.einsum("ijk, ijl -> lk", p.rs, gradient)
 
         return energies, forces, stress, mgrad

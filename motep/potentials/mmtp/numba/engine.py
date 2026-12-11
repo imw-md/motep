@@ -89,7 +89,7 @@ class NumbaMagMTPEngine(MagEngineBase):
         mtp_data = self.mtp_data
         p = self._prepare_inputs(atoms, jac=False, mgrad=False)
 
-        energies, lgrads, mgrad_i, mgrad_j = _calc_mag_run(
+        energies, lgrads, mgrad_i, mgrad_j, onsite_mgrad = _calc_mag_run(
             p.js,
             p.rs,
             magmoms,
@@ -114,11 +114,12 @@ class NumbaMagMTPEngine(MagEngineBase):
             mtp_data.species_coeffs,
             mtp_data.moment_coeffs,
             self.mbd.vatoms,
+            self.mbd.onsite_phi,
         )
 
         forces = _calc_forces_from_gradient(lgrads, p.js)
         stress = np.einsum("ijk, ijl -> lk", p.rs, lgrads)
-        mgrad = _calc_mgrad_from_gradient(mgrad_i, mgrad_j, p.js)
+        mgrad = _calc_mgrad_from_gradient(mgrad_i, mgrad_j, p.js) + onsite_mgrad
 
         return energies, forces, stress, mgrad
 
@@ -251,6 +252,7 @@ def _calc_mgrad_from_gradient(
             nb.float64[:, :, :],
             nb.float64[:, :],
             nb.float64[:, :],
+            nb.float64[:],
         ),
     )(
         nb.int32[:, :],
@@ -276,6 +278,7 @@ def _calc_mgrad_from_gradient(
         nb.float64[:, :, :, :],
         nb.float64[:, :],
         nb.float64[:],
+        nb.float64[:, :],
         nb.float64[:, :],
     ),
     # parallel=True,
@@ -306,6 +309,7 @@ def _calc_mag_run(
     species_coeffs: npt.NDArray[np.float64],
     moment_coeffs: npt.NDArray[np.float64],
     mbd_vatoms: npt.NDArray[np.float64],
+    onsite_phi: npt.NDArray[np.float64],
 ):
     energies = np.zeros(itypes.size)
     onsite_mgrad = np.zeros(itypes.size)
@@ -323,6 +327,7 @@ def _calc_mag_run(
         for k in range(onsite_basis_size):
             energies[i] += species_coeffs[itypes[i], k] * phi[k]
             onsite_mgrad[i] += species_coeffs[itypes[i], k] * dphi[k]
+        onsite_phi[i] = phi
         js_i = js[i, :]
         rs_i = rs[i, :, :]
         ms = magnetic_moments[js_i]
@@ -371,10 +376,9 @@ def _calc_mag_run(
             energies[i] += coeff * mb_values[basis_i]
 
     for i in range(itypes.size):
-        grad_mag_i[i, 0] += onsite_mgrad[i]
         update_mbd_vatoms(i, mbd_vatoms, mb_vals[i])
 
-    return energies, gradient, grad_mag_i, grad_mag_j
+    return energies, gradient, grad_mag_i, grad_mag_j, onsite_mgrad
 
 
 @nb.njit(
