@@ -46,6 +46,18 @@ class TestMagMTPDataInitialize:
         np.testing.assert_array_equal(data.species_coeffs, sc_before)
 
 
+def test_parameter_layout_covers_magnetic_radial_block() -> None:
+    """Slices, bounds and parameters agree, and the setter round-trips."""
+    data = _make_mag_mtp_data()
+    data.initialize(np.random.default_rng(0))
+    data.optimized = ["scaling", "moment_coeffs", "species_coeffs", "radial_coeffs"]
+    params = data.parameters
+    assert data.number_of_parameters_optimized == params.size
+    assert len(data.get_bounds()) == params.size
+    data.parameters = params + 1.0
+    np.testing.assert_allclose(data.parameters, params + 1.0)
+
+
 class TestMagMTPDataFromBase:
     def test_returns_mag_mtp_data(self) -> None:
         base = MTPData(species_count=2, radial_funcs_count=4, alpha_scalar_moments=10)
