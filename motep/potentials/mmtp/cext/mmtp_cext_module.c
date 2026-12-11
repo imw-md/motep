@@ -88,6 +88,7 @@ static PyObject *py_calc_mag_run(PyObject *self, PyObject *args, PyObject *kwarg
     PyArrayObject *moment_coeffs_arr = NULL;
     PyArrayObject *energies_arr = NULL, *gradient_arr = NULL;
     PyArrayObject *grad_mag_i_arr = NULL, *grad_mag_j_arr = NULL;
+    PyArrayObject *onsite_mgrad_arr = NULL;
     PyArrayObject *min_mag_arr = NULL, *max_mag_arr = NULL;
     PyArrayObject *min_onsite_arr = NULL, *max_onsite_arr = NULL;
 
@@ -194,8 +195,9 @@ static PyObject *py_calc_mag_run(PyObject *self, PyObject *args, PyObject *kwarg
     gradient_arr = (PyArrayObject *)PyArray_ZEROS(3, dims_grad, NPY_DOUBLE, 0);
     grad_mag_i_arr = (PyArrayObject *)PyArray_ZEROS(2, dims_grad_mag, NPY_DOUBLE, 0);
     grad_mag_j_arr = (PyArrayObject *)PyArray_ZEROS(2, dims_grad_mag, NPY_DOUBLE, 0);
+    onsite_mgrad_arr = (PyArrayObject *)PyArray_ZEROS(1, dims_energy, NPY_DOUBLE, 0);
 
-    if (!energies_arr || !gradient_arr || !grad_mag_i_arr || !grad_mag_j_arr)
+    if (!energies_arr || !gradient_arr || !grad_mag_i_arr || !grad_mag_j_arr || !onsite_mgrad_arr)
     {
         if (!PyErr_Occurred())
             PyErr_SetString(PyExc_MemoryError, "Failed to allocate output arrays");
@@ -207,6 +209,12 @@ static PyObject *py_calc_mag_run(PyObject *self, PyObject *args, PyObject *kwarg
     PyArrayObject *mbd_vatoms_arr = mbd_vatoms_obj ? get_inplace_double(mbd_vatoms_obj, "mbd.vatoms") : NULL;
     Py_XDECREF(mbd_vatoms_obj);
     if (!mbd_vatoms_arr)
+        goto cleanup;
+
+    PyObject *onsite_phi_obj = PyObject_GetAttrString(mbd_obj, "onsite_phi");
+    PyArrayObject *onsite_phi_arr = onsite_phi_obj ? get_inplace_double(onsite_phi_obj, "mbd.onsite_phi") : NULL;
+    Py_XDECREF(onsite_phi_obj);
+    if (!onsite_phi_arr)
         goto cleanup;
 
     calc_mag_run(
@@ -239,17 +247,20 @@ static PyObject *py_calc_mag_run(PyObject *self, PyObject *args, PyObject *kwarg
         (double *)PyArray_DATA(gradient_arr),
         (double *)PyArray_DATA(grad_mag_i_arr),
         (double *)PyArray_DATA(grad_mag_j_arr),
-        (double *)PyArray_DATA(mbd_vatoms_arr));
+        (double *)PyArray_DATA(mbd_vatoms_arr),
+        (double *)PyArray_DATA(onsite_phi_arr),
+        (double *)PyArray_DATA(onsite_mgrad_arr));
 
     /* N steals refs — NULL out so cleanup's Py_XDECREF is a no-op for these */
-    result = Py_BuildValue("(NNNN)", energies_arr, gradient_arr, grad_mag_i_arr, grad_mag_j_arr);
-    energies_arr = gradient_arr = grad_mag_i_arr = grad_mag_j_arr = NULL;
+    result = Py_BuildValue("(NNNNN)", energies_arr, gradient_arr, grad_mag_i_arr, grad_mag_j_arr, onsite_mgrad_arr);
+    energies_arr = gradient_arr = grad_mag_i_arr = grad_mag_j_arr = onsite_mgrad_arr = NULL;
 
 cleanup:
     Py_XDECREF(energies_arr);
     Py_XDECREF(gradient_arr);
     Py_XDECREF(grad_mag_i_arr);
     Py_XDECREF(grad_mag_j_arr);
+    Py_XDECREF(onsite_mgrad_arr);
     Py_XDECREF(min_mag_arr);
     Py_XDECREF(max_mag_arr);
     Py_XDECREF(min_onsite_arr);

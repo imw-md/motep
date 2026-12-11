@@ -38,7 +38,9 @@ void calc_mag_run(
     double *gradient,            /* (n_atoms, n_neighbors, 3) */
     double *grad_mag_i,          /* (n_atoms, n_neighbors) */
     double *grad_mag_j,          /* (n_atoms, n_neighbors) */
-    double *mbd_vatoms);         /* (n_alpha_scalar, n_atoms) */
+    double *mbd_vatoms,          /* (n_alpha_scalar, n_atoms) */
+    double *onsite_phi,          /* (n_atoms, onsite_basis_size) */
+    double *onsite_mgrad);       /* (n_atoms) */
 
 /* Calculate forces from gradients */
 void calc_forces_from_gradient(
