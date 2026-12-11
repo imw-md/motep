@@ -11,6 +11,24 @@ from motep.potentials.mtp.data import MTPData
 from .setting import load_setting_upconvert
 
 
+def _merge_bound(src_bound: object, dst_bound: object, spc_dst: int) -> object:
+    """Take ``src_bound``; extend a per-species one to ``spc_dst`` species.
+
+    Added species keep a finite ``dst_bound`` and otherwise get the largest
+    source bound.
+    """
+    if np.ndim(src_bound) == 0:
+        return src_bound
+    src_bound = np.asarray(src_bound, dtype=np.float64)
+    dst_bound = np.asarray(dst_bound, dtype=np.float64)
+    if dst_bound.size not in {1, spc_dst}:
+        dst_bound = np.full(spc_dst, np.nan)
+    merged = np.broadcast_to(dst_bound, spc_dst).copy()
+    merged[~np.isfinite(merged)] = src_bound.max()
+    merged[: src_bound.size] = src_bound
+    return merged
+
+
 def _init(src: MTPData, dst: MTPData) -> None:
     """Initialize MTP parameters."""
     dst.version = src.version
@@ -23,13 +41,20 @@ def _init(src: MTPData, dst: MTPData) -> None:
     dst.radial_basis.max = src.radial_basis.max
     dst.radial_funcs_count = max(dst.radial_funcs_count, src.radial_funcs_count)
     dst.radial_funcs_count = max(dst.radial_funcs_count, src.radial_funcs_count)
+    spc = dst.species_count
     if hasattr(dst, "magnetic_basis") and hasattr(src, "magnetic_basis"):
         dst.magnetic_basis.type = src.magnetic_basis.type
-        dst.magnetic_basis.max = src.magnetic_basis.max
+        dst.magnetic_basis.max = _merge_bound(
+            src.magnetic_basis.max,
+            dst.magnetic_basis.max,
+            spc,
+        )
     if hasattr(dst, "onsite_basis") and hasattr(src, "onsite_basis"):
-        dst.onsite_basis.type = src.onsite_basis.type
-        dst.onsite_basis.max = src.onsite_basis.max
-    spc = dst.species_count
+        src_ob, dst_ob = src.onsite_basis, dst.onsite_basis
+        if src_ob.size > 1:
+            dst_ob.type = src_ob.type
+            dst_ob.size = max(dst_ob.size, src_ob.size)
+            dst_ob.max = _merge_bound(src_ob.max, dst_ob.max, spc)
     rfc = dst.radial_funcs_count
     rbs = dst.radial_basis.size
     mbs = dst.magnetic_basis.size if hasattr(dst, "magnetic_basis") else None
@@ -53,7 +78,7 @@ def _copy_radial_coeffs(src: MTPData, dst: MTPData, *, scale: float = 1.0) -> No
         _, _, _, rbs_src, mbs_src, _ = srcrcs.shape
         nslots_src = mbs_src * mbs_src
 
-        if src.magnetic_basis.type == "BChebyshevEven":
+        if src.magnetic_basis.type in {"BChebyshevEven", "ChebyshevEven"}:
             # BChebyshevEven enumerates basis pairs by anti-diagonal (even total
             # order ascending).  Slot k encodes the same (T_{i1}, T_{i2}) pair for
             # any mbs, so the slot index — not the 6D (m,n) position — is the
