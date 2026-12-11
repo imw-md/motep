@@ -560,6 +560,16 @@ def test_varpro_fits_without_motep() -> None:
     np.testing.assert_allclose(x, [2.5, 0.4, 1.3], rtol=1e-7)
 
 
+def test_varpro_fits_radial_only(data_path: pathlib.Path) -> None:
+    """``VarPro`` runs with only the radial coefficients optimized."""
+    setting = LossSetting(energy_weight=1.0, forces_weight=0.01, stress_weight=0.001)
+    loss, mtp_data = _make_multi_loss(data_path, 2, setting)
+    mtp_data.optimized = ["radial_coeffs"]
+    start = loss(mtp_data.parameters)
+    make_optimizer("VarPro")(loss, optimized=["radial_coeffs"]).optimize(maxiter=5)
+    assert loss(mtp_data.parameters) <= start
+
+
 def test_linear_solve_truncates_singular_block() -> None:
     """A singular ``H_LL`` gets the truncated pseudo-inverse of its scaled form."""
     rng = np.random.default_rng(3)
@@ -570,7 +580,7 @@ def test_linear_solve_truncates_singular_block() -> None:
     solver = VarPro(_OffsetExponential(np.zeros(1), np.zeros(1)))
     sol = solver._solve_linear(h_ll, rhs)
     d = np.sqrt(np.diag(h_ll))
-    reference = np.linalg.pinv(h_ll / np.outer(d, d), rtol=1e-10) @ (rhs.T / d).T
+    reference = np.linalg.pinv(h_ll / np.outer(d, d), 1e-10) @ (rhs.T / d).T
     np.testing.assert_allclose(sol, (reference.T / d).T, rtol=1e-8)
 
 

@@ -84,7 +84,7 @@ class ReducedLM(GaussNewtonLM):
     def _start(self, x: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
         """Normalize ``x``, set the linear ridge, and refit ``L``."""
         x = self._normalize(x)
-        if self.opts.linear_ridge and not self._ridge_set:
+        if self._n_lin and self.opts.linear_ridge and not self._ridge_set:
             self._set_linear_ridge(x)
         return self._refit_linear(x)
 
@@ -151,7 +151,7 @@ class ReducedLM(GaussNewtonLM):
             return rhs
         d = np.sqrt(np.clip(np.diag(h_ll), _EPS, None))
         scaled = h_ll / np.outer(d, d)
-        pinv = np.linalg.pinv(scaled, rtol=self.opts.rcond, hermitian=True)
+        pinv = np.linalg.pinv(scaled, self.opts.rcond, hermitian=True)
         return ((pinv @ (rhs.T / d).T).T / d).T
 
     def _trial(self, x: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
@@ -252,6 +252,8 @@ class VarPro(ReducedLM):
         ``L``. The extra penalties are left out.
         """
         n_lin = self._n_lin
+        if n_lin == 0:
+            return x
         _, grad, h_ll = self._penalized_system(x, linear=True, phase="project")
         g_l = grad - self.problem.extra_penalty(x)[1][:n_lin]
         with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
