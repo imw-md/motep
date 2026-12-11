@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 from ase.stress import voigt_6_to_full_3x3_stress
+from scipy.optimize import lsq_linear
 from scipy.optimize._optimize import OptimizeResult
 
 from motep.loss import LossFunctionBase
@@ -54,7 +55,6 @@ class LLSOptimizerBase(ParallelOptimizerBase):
     def _calc_matrix_species_coeffs(self) -> np.ndarray:
         loss = self.loss
         images = loss.images
-        species = loss.mtp_data.species
         setting = loss.setting
         tmp = []
         if "energy" in self.minimized:
@@ -62,35 +62,71 @@ class LLSOptimizerBase(ParallelOptimizerBase):
             tmp.append(np.sqrt(setting.energy_weight) * v)
         # `species_coeffs` do not affect forces and stresses,
         # and therefore the corresponding sub-mattrices should be zero-filled.
+        nsc = loss.mtp_data.species_coeffs.size
         if "forces" in self.minimized:
             idcs_frc = self.loss.loss_forces.idcs_frc
             nforces = sum(images[i].calc.targets["forces"].size for i in idcs_frc)
-            shape = (nforces, len(species))
+            shape = (nforces, nsc)
             tmp.append(np.zeros(shape))
         if "stress" in self.minimized:
             idcs_str = self.loss.loss_stress.idcs_str
-            shape = (9 * idcs_str.size, len(species))
+            shape = (9 * idcs_str.size, nsc)
             tmp.append(np.zeros(shape))
+        # For magnetic potentials, `species_coeffs` do affect the
+        # magnetic-moment gradients through the onsite energy.
         if "mgrad" in self.minimized:
-            idcs_mgd = self.loss.loss_mgrad.idcs_mgd
-            nmmg = sum(images[i].calc.targets["mgrad"].size for i in idcs_mgd)
-            shape = (nmmg, len(species))
-            tmp.append(np.zeros(shape))
+            v = self._calc_matrix_mgrad_species_coeffs()
+            tmp.append(np.sqrt(setting.mgrad_weight) * v)
         return np.vstack(tmp)
 
     def _calc_matrix_energies_species_coeffs(self) -> np.ndarray:
-        loss = self.loss
-        species = loss.mtp_data.species
-        images = loss.images
-        counts = np.full((len(images), len(species)), np.nan)
+        images = self.loss.images
+        species = self.loss.mtp_data.species
+        sc_shape = self.loss.mtp_data.species_coeffs.shape  # (spc,) or (spc, obs)
+        nsc = self.loss.mtp_data.species_coeffs.size
+        matrix = np.zeros((len(images), nsc))
         for i, atoms in enumerate(images):
-            for j, s in enumerate(species):
-                counts[i, j] = list(atoms.numbers).count(s)
+            engine = atoms.calc.engine
+            if len(sc_shape) > 1:
+                # MMTP: sum phi_k(m_i) per species — stored in mbd.onsite_phi (natoms, obs)
+                itypes = get_types(atoms, species)
+                dedsc = np.zeros(sc_shape)
+                for atom_i, itype in enumerate(itypes):
+                    dedsc[itype] += engine.mbd.onsite_phi[atom_i]
+                matrix[i] = dedsc.ravel()
+            else:
+                # MTP: phi_0 = 1, so dE/dc_s = count of species s
+                for j, s in enumerate(species):
+                    matrix[i, j] = list(atoms.numbers).count(s)
         if self.loss.setting.energy_per_atom:
-            counts *= self.loss.loss_energy.inverse_numbers_of_atoms[:, None]
+            matrix *= self.loss.loss_energy.inverse_numbers_of_atoms[:, None]
         if self.loss.setting.energy_per_conf:
-            counts /= sqrt(len(images))
-        return counts
+            matrix /= sqrt(len(images))
+        return matrix
+
+    def _calc_matrix_mgrad_species_coeffs(self) -> np.ndarray:
+        images = self.loss.images
+        idcs_mmg = self.loss.loss_mgrad.idcs_mgd
+        species = self.loss.mtp_data.species
+        sc_shape = self.loss.mtp_data.species_coeffs.shape  # (spc,) or (spc, obs)
+        nsc = self.loss.mtp_data.species_coeffs.size
+        inverse_numbers_of_atoms = self.loss.loss_mgrad.inverse_numbers_of_atoms
+        nrows = sum(len(images[i]) for i in idcs_mmg)
+        matrix = np.zeros((nrows, *sc_shape))  # (natoms, spc[, obs])
+        row = 0
+        for i in idcs_mmg:
+            atoms = images[i]
+            itypes = get_types(atoms, species)
+            block = matrix[row : row + len(atoms)]  # view, (natoms_i, spc[, obs])
+            # onsite mgrad: dmgrad_a/dc_{s,k} = onsite_dphi[a, k] for s == s(a).
+            block[np.arange(len(atoms)), itypes] = atoms.calc.engine.mbd.onsite_dphi
+            if self.loss.setting.forces_per_atom:
+                block *= sqrt(inverse_numbers_of_atoms[i])
+            row += len(atoms)
+        matrix = matrix.reshape(nrows, nsc)
+        if self.loss.setting.forces_per_conf:
+            matrix /= sqrt(len(images))
+        return matrix
 
     def _calc_vector(self) -> np.ndarray:
         """Calculate the vector for linear least squares (LLS).
@@ -131,10 +167,20 @@ class LLSOptimizerBase(ParallelOptimizerBase):
 
         energies = self._calc_target_energies()
         if "species_coeffs" not in self.optimized:
-            iterable = (
-                np.add.reduce(mtp_data.species_coeffs[get_types(atoms, species)])
-                for atoms in images
-            )
+            sc = mtp_data.species_coeffs
+            if sc.ndim == 1:
+                # MTP: phi_0 = 1, contribution is sum_i c_{s(i)}
+                iterable = (
+                    np.add.reduce(sc[get_types(atoms, species)]) for atoms in images
+                )
+            else:
+                # MMTP: contribution is sum_i sum_k c_{s(i),k} * phi_k(m_i)
+                iterable = (
+                    np.sum(
+                        sc[get_types(atoms, species)] * atoms.calc.engine.mbd.onsite_phi
+                    )
+                    for atoms in images
+                )
             energies -= np.fromiter(iterable, dtype=float, count=len(images))
         if self.loss.setting.energy_per_atom:
             energies *= self.loss.loss_energy.inverse_numbers_of_atoms
@@ -199,30 +245,43 @@ class LLSOptimizerBase(ParallelOptimizerBase):
         return stresses.flat
 
     def _calc_vector_mgrad(self) -> np.ndarray:
-        if not self.loss.loss_mgrad.idcs_mgd.size:
-            return np.empty(0)
         key = "mgrad"
         images = self.loss.images
         idcs_mmg = self.loss.loss_mgrad.idcs_mgd
-        if self.loss.setting.forces_per_atom:
-            vector = -1.0 * np.hstack(
-                [
-                    (
-                        images[i].calc.targets[key]
-                        * sqrt(self.loss.loss_mgrad.inverse_numbers_of_atoms[i])
-                    ).flat
-                    for i in idcs_mmg
-                ],
-            )
-        else:
-            vector = -1.0 * np.hstack(
-                [images[i].calc.targets[key].flat for i in idcs_mmg],
-            )
+        species = self.loss.mtp_data.species
+        species_coeffs = self.loss.mtp_data.species_coeffs
+        # `mgrad = moment_coeffs @ dbdmis + onsite_mgrad(species_coeffs)`, with a
+        # positive sign (unlike forces). When `species_coeffs` are not optimized,
+        # their fixed onsite contribution is moved to the right-hand side.
+        subtract_onsite = "species_coeffs" not in self.optimized
+        inverse_numbers_of_atoms = self.loss.loss_mgrad.inverse_numbers_of_atoms
+        nrows = sum(len(images[i]) for i in idcs_mmg)
+        vector = np.zeros(nrows)
+        row = 0
+        for i in idcs_mmg:
+            atoms = images[i]
+            target = np.array(atoms.calc.targets[key], dtype=float)
+            if subtract_onsite:
+                itypes = get_types(atoms, species)
+                target -= np.einsum(
+                    "ik,ik->i",
+                    species_coeffs[itypes],
+                    atoms.calc.engine.mbd.onsite_dphi,
+                )
+            if self.loss.setting.forces_per_atom:
+                target *= sqrt(inverse_numbers_of_atoms[i])
+            vector[row : row + len(atoms)] = target
+            row += len(atoms)
         if self.loss.setting.forces_per_conf:
             vector /= sqrt(len(images))
         return vector
 
-    def _calc_coeffs(self, matrix: np.ndarray, vector: np.ndarray) -> np.ndarray:
+    def _calc_coeffs(
+        self,
+        matrix: np.ndarray,
+        vector: np.ndarray,
+        bounds: tuple[np.ndarray, np.ndarray] | None = None,
+    ) -> np.ndarray:
         """Solve the LLS problem with column scaling to improve conditioning.
 
         Each column of ``matrix`` is normalised by its Euclidean norm before
@@ -236,6 +295,11 @@ class LLSOptimizerBase(ParallelOptimizerBase):
             Design matrix of shape ``(n_rows, n_coeffs)``.
         vector : np.ndarray
             Right-hand side vector of shape ``(n_rows,)``.
+        bounds : tuple[np.ndarray, np.ndarray], optional
+            ``(lower, upper)`` per-coefficient bounds of shape ``(n_coeffs,)``.
+            When omitted or all-infinite, the unconstrained SVD solve is used.
+            When any bound is finite, the bounded linear least-squares solver
+            :func:`scipy.optimize.lsq_linear` is used instead.
 
         Returns
         -------
@@ -244,8 +308,38 @@ class LLSOptimizerBase(ParallelOptimizerBase):
 
         """
         col_norms = np.linalg.norm(matrix, axis=0)
-        col_norms[col_norms == 0] = 1.0  # avoid division by zero
+        # numerically dead columns: norm negligible relative to the largest
+        tol = np.finfo(matrix.dtype).eps * matrix.shape[0] * col_norms.max()
+        dead = col_norms <= tol
+        col_norms[dead] = 1.0
         matrix_scaled = matrix / col_norms
+
+        if bounds is not None and np.isfinite(np.concatenate(bounds)).any():
+            lower, upper = bounds
+            # TRF has no rank truncation: drop dead columns and fix them to the
+            # nearest feasible value, since they do not affect the fit.
+            live = ~dead
+            coeffs = np.clip(0.0, lower, upper)
+            # bounds constrain the scaled variable y = x * col_norms
+            cn = col_norms[live]
+            scaled_bounds = (lower[live] * cn, upper[live] * cn)
+            # collinear columns can still make TRF's unconstrained init overflow
+            with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+                result = lsq_linear(
+                    matrix_scaled[:, live],
+                    vector,
+                    bounds=scaled_bounds,
+                )
+            coeffs[live] = result.x / col_norms[live]
+            logger.debug(
+                "LLS (bounded): shape=%s, live=%s/%s, cost=%.3e",
+                matrix.shape,
+                int(live.sum()),
+                matrix.shape[1],
+                result.cost,
+            )
+            return coeffs
+
         result = np.linalg.lstsq(matrix_scaled, vector, rcond=None)
         coeffs = result[0] / col_norms
 
@@ -297,7 +391,7 @@ class LLSOptimizer(LLSOptimizerBase):
         logger.debug("Calculate `vector`")
         vector = self._calc_vector()
         logger.debug("Calculate `coeffs`")
-        coeffs = self._calc_coeffs(matrix, vector)
+        coeffs = self._calc_coeffs(matrix, vector, bounds=self._calc_bounds())
 
         # Update `mtp_data` and `parameters`
         parameters = self._update_parameters(coeffs)
@@ -310,12 +404,35 @@ class LLSOptimizer(LLSOptimizerBase):
 
         return parameters
 
+    def _calc_bounds(self) -> tuple[np.ndarray, np.ndarray]:
+        """Per-coefficient bounds matching the LLS variable order.
+
+        Order is ``[moment_coeffs (asm), species_coeffs.flat]``. ``moment_coeffs``
+        are unbounded; ``species_coeffs`` lower bounds come from
+        :meth:`MTPData.species_coeffs_lower_bounds` (e.g. onsite confinement for
+        magnetic potentials). Upper bounds are always ``+inf``.
+
+        Returns
+        -------
+        tuple[np.ndarray, np.ndarray]
+            ``(lower, upper)`` bound vectors of shape ``(n_coeffs,)``.
+
+        """
+        mtp_data = self.loss.mtp_data
+        lower = [np.full(mtp_data.alpha_scalar_moments, -np.inf)]
+        if "species_coeffs" in self.optimized:
+            lower.append(mtp_data.species_coeffs_lower_bounds().ravel())
+        lower = np.concatenate(lower)
+        upper = np.full_like(lower, np.inf)
+        return lower, upper
+
     def _update_parameters(self, coeffs: np.ndarray) -> np.ndarray:
         mtp_data = self.loss.mtp_data
         asm = mtp_data.alpha_scalar_moments
+        sc_shape = mtp_data.species_coeffs.shape
         mtp_data.moment_coeffs = coeffs[:asm]
         if "species_coeffs" in self.optimized:
-            mtp_data.species_coeffs = coeffs[asm:]
+            mtp_data.species_coeffs = coeffs[asm:].reshape(sc_shape)
 
         return mtp_data.parameters
 

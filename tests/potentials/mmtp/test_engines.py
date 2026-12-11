@@ -67,11 +67,17 @@ class TestCollinearMagmoms:
 
 @pytest.mark.parametrize("level", [2, 4, 6, 8, 10])
 @pytest.mark.parametrize("mode", ["run", "train", "train_mgrad"])
+@pytest.mark.parametrize(
+    "basis_type", ["Chebyshev", "BChebyshev", "BChebyshevEven", "RBAnyMagn"]
+)
 @pytest.mark.parametrize("engine_class", [CExtMagMTPEngine])
+@pytest.mark.parametrize("use_onsite", [False, True])
 def test_mmtp_energies_forces_stress(
     level: int,
     mode: str,
+    basis_type: str,
     engine_class: type[MagEngineBase],
+    use_onsite: bool,
     data_path: pathlib.Path,
 ) -> None:
     """Test that cext and numba implementations produce identical energies, forces, and stress.
@@ -80,24 +86,21 @@ def test_mmtp_energies_forces_stress(
     the results from the C extension and Numba implementations.
     """
     path = data_path / "original/mag"
-    mtp_path = path / f"{level:02d}.mmtp"
+    suffix = "_onsite" if use_onsite else ""
+    mtp_path = path / f"{level:02d}{suffix}.mmtp"
     if not mtp_path.exists():
         pytest.skip(f"Data file {mtp_path} not found")
 
     mtp_data = read_mmtp(mtp_path)
+    mtp_data.magnetic_basis.type = basis_type  # Override basis type for testing
 
     # Create engines with both implementations
-    try:
-        engine = engine_class(mtp_data, mode=mode)
-    except NotImplementedError as e:
-        pytest.skip(f"Engine does not support this configuration: {e}")
+    engine = engine_class(mtp_data, mode=mode)
 
     if not _numba_available:
         pytest.skip("numba not available")
-    try:
-        ref_engine = NumbaMagMTPEngine(mtp_data, mode=mode)
-    except NotImplementedError as e:
-        pytest.skip(f"Reference engine does not support this configuration: {e}")
+
+    ref_engine = NumbaMagMTPEngine(mtp_data, mode=mode)
 
     atoms = read_cfg(path / "mag.cfg", index=-1)
     atoms.set_initial_magnetic_moments(atoms.get_magnetic_moments())
@@ -133,37 +136,47 @@ def test_mmtp_energies_forces_stress(
         err_msg=f"Stress differs at level {level}, mode {mode}, engine {engine_class}",
     )
 
-    # Compare magnetic gradients
-    np.testing.assert_allclose(
-        result["mgrad"],
-        ref_result["mgrad"],
-        rtol=1e-10,
-        atol=1e-12,
-        err_msg=f"Mgrad differs at level {level}, mode {mode}, engine {engine_class}",
-    )
+    # Compare magnetic gradients. Plain ``train`` mode has no ``mgrad`` target,
+    # so neither engine computes it there.
+    if mode == "train":
+        assert "mgrad" not in result
+        assert "mgrad" not in ref_result
+    else:
+        np.testing.assert_allclose(
+            result["mgrad"],
+            ref_result["mgrad"],
+            rtol=1e-10,
+            atol=1e-12,
+            err_msg=f"Mgrad differs at level {level}, mode {mode}, engine {engine_class}",
+        )
 
 
 @pytest.mark.parametrize("level", [2, 4, 6, 8, 10])
-@pytest.mark.parametrize("mode", ["run", "train", "train_mgrad"])
+@pytest.mark.parametrize("mode", ["run", "train_mgrad"])  # train does not produce mgrad
 @pytest.mark.parametrize("engine_class", [CExtMagMTPEngine, _numba_mag_param])
+@pytest.mark.parametrize(
+    "basis_type", ["Chebyshev", "BChebyshev", "BChebyshevEven", "RBAnyMagn"]
+)
+@pytest.mark.parametrize("use_onsite", [False, True])
 def test_mgrad(
     engine_class: type[MagEngineBase],
     level: int,
     mode: str,
+    basis_type: str,
+    use_onsite: bool,
     data_path: pathlib.Path,
 ) -> None:
     """Test if magnetic gradients are consistent with finite-difference values."""
     path = data_path / "original/mag"
-    mtp_path = path / f"{level:02d}.mmtp"
+    suffix = "_onsite" if use_onsite else ""
+    mtp_path = path / f"{level:02d}{suffix}.mmtp"
     if not mtp_path.exists():
         pytest.skip(f"Data file {mtp_path} not found")
 
     mtp_data = read_mmtp(mtp_path)
+    mtp_data.magnetic_basis.type = basis_type  # Override basis type for testing
 
-    try:
-        engine = engine_class(mtp_data, mode=mode)
-    except NotImplementedError as e:
-        pytest.skip(f"Engine does not support this configuration: {e}")
+    engine = engine_class(mtp_data, mode=mode)
 
     atoms_ref = read_cfg(path / "mag.cfg", index=-1)
     atoms_ref.set_initial_magnetic_moments(atoms_ref.get_magnetic_moments())
@@ -187,23 +200,28 @@ def test_mgrad(
 
 @pytest.mark.parametrize("level", [2, 4, 6, 8, 10])
 @pytest.mark.parametrize("engine_class", [CExtMagMTPEngine, _numba_mag_param])
+@pytest.mark.parametrize(
+    "basis_type", ["Chebyshev", "BChebyshev", "BChebyshevEven", "RBAnyMagn"]
+)
+@pytest.mark.parametrize("use_onsite", [False, True])
 def test_forces(
     engine_class: type[MagEngineBase],
     level: int,
+    basis_type: str,
+    use_onsite: bool,
     data_path: pathlib.Path,
 ) -> None:
     """Test if MMTP forces are consistent with finite-difference values."""
     path = data_path / "original/mag"
-    mtp_path = path / f"{level:02d}.mmtp"
+    suffix = "_onsite" if use_onsite else ""
+    mtp_path = path / f"{level:02d}{suffix}.mmtp"
     if not mtp_path.exists():
         pytest.skip(f"Data file {mtp_path} not found")
 
     mtp_data = read_mmtp(mtp_path)
+    mtp_data.magnetic_basis.type = basis_type  # Override basis type for testing
 
-    try:
-        engine = engine_class(mtp_data)
-    except NotImplementedError as e:
-        pytest.skip(f"Engine does not support this configuration: {e}")
+    engine = engine_class(mtp_data)
 
     atoms_ref = read_cfg(path / "mag.cfg", index=-1)
     atoms_ref.set_initial_magnetic_moments(atoms_ref.get_magnetic_moments())
@@ -227,23 +245,28 @@ def test_forces(
 
 @pytest.mark.parametrize("level", [2, 4, 6, 8, 10])
 @pytest.mark.parametrize("engine_class", [CExtMagMTPEngine, _numba_mag_param])
+@pytest.mark.parametrize(
+    "basis_type", ["Chebyshev", "BChebyshev", "BChebyshevEven", "RBAnyMagn"]
+)
+@pytest.mark.parametrize("use_onsite", [False, True])
 def test_stress(
     engine_class: type[MagEngineBase],
     level: int,
+    basis_type: str,
+    use_onsite: bool,
     data_path: pathlib.Path,
 ) -> None:
     """Test if MMTP stresses are consistent with finite-difference values."""
     path = data_path / "original/mag"
-    mtp_path = path / f"{level:02d}.mmtp"
+    suffix = "_onsite" if use_onsite else ""
+    mtp_path = path / f"{level:02d}{suffix}.mmtp"
     if not mtp_path.exists():
         pytest.skip(f"Data file {mtp_path} not found")
 
     mtp_data = read_mmtp(mtp_path)
+    mtp_data.magnetic_basis.type = basis_type  # Override basis type for testing
 
-    try:
-        mtp = engine_class(mtp_data)
-    except NotImplementedError as e:
-        pytest.skip(f"Engine does not support this configuration: {e}")
+    mtp = engine_class(mtp_data)
 
     atoms_ref = read_cfg(path / "mag.cfg", index=-1)
     magmoms = atoms_ref.get_magnetic_moments().copy()
@@ -308,15 +331,8 @@ def test_basis_data(
 
     mtp_data = read_mmtp(mtp_path)
 
-    try:
-        ref = NumbaMagMTPEngine(mtp_data, mode=mode)
-    except NotImplementedError as e:
-        pytest.skip(f"Reference engine does not support this configuration: {e}")
-
-    try:
-        mtp = CExtMagMTPEngine(mtp_data, mode=mode)
-    except NotImplementedError as e:
-        pytest.skip(f"Engine does not support this configuration: {e}")
+    ref = NumbaMagMTPEngine(mtp_data, mode=mode)
+    mtp = CExtMagMTPEngine(mtp_data, mode=mode)
 
     atoms = read_cfg(path / "mag.cfg", index=-1)
     atoms.set_initial_magnetic_moments(atoms.get_magnetic_moments())

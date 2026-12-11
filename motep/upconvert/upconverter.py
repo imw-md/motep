@@ -11,6 +11,24 @@ from motep.potentials.mtp.data import MTPData
 from .setting import load_setting_upconvert
 
 
+def _merge_bound(src_bound: object, dst_bound: object, spc_dst: int) -> object:
+    """Take ``src_bound``; extend a per-species one to ``spc_dst`` species.
+
+    Added species keep a finite ``dst_bound`` and otherwise get the largest
+    source bound.
+    """
+    if np.ndim(src_bound) == 0:
+        return src_bound
+    src_bound = np.asarray(src_bound, dtype=np.float64)
+    dst_bound = np.asarray(dst_bound, dtype=np.float64)
+    if dst_bound.size not in {1, spc_dst}:
+        dst_bound = np.full(spc_dst, np.nan)
+    merged = np.broadcast_to(dst_bound, spc_dst).copy()
+    merged[~np.isfinite(merged)] = src_bound.max()
+    merged[: src_bound.size] = src_bound
+    return merged
+
+
 def _init(src: MTPData, dst: MTPData) -> None:
     """Initialize MTP parameters."""
     dst.version = src.version
@@ -24,36 +42,97 @@ def _init(src: MTPData, dst: MTPData) -> None:
     dst.radial_funcs_count = max(dst.radial_funcs_count, src.radial_funcs_count)
     dst.radial_funcs_count = max(dst.radial_funcs_count, src.radial_funcs_count)
     spc = dst.species_count
+    if hasattr(dst, "magnetic_basis") and hasattr(src, "magnetic_basis"):
+        dst.magnetic_basis.type = src.magnetic_basis.type
+        dst.magnetic_basis.max = _merge_bound(
+            src.magnetic_basis.max,
+            dst.magnetic_basis.max,
+            spc,
+        )
+    if hasattr(dst, "onsite_basis") and hasattr(src, "onsite_basis"):
+        src_ob, dst_ob = src.onsite_basis, dst.onsite_basis
+        if src_ob.size > 1:
+            dst_ob.type = src_ob.type
+            dst_ob.size = max(dst_ob.size, src_ob.size)
+            dst_ob.max = _merge_bound(src_ob.max, dst_ob.max, spc)
     rfc = dst.radial_funcs_count
     rbs = dst.radial_basis.size
-    nrb = rbs * dst.magnetic_basis.size**2 if hasattr(dst, "magnetic_basis") else rbs
-    dst.radial_coeffs = np.zeros((spc, spc, rfc, nrb))
-    dst.species_coeffs = np.zeros(dst.species_count)
+    mbs = dst.magnetic_basis.size if hasattr(dst, "magnetic_basis") else None
+    rc_shape = (
+        (spc, spc, rfc, rbs, mbs, mbs) if mbs is not None else (spc, spc, rfc, rbs)
+    )
+    dst.radial_coeffs = np.zeros(rc_shape)
+    obs = dst.onsite_basis.size if hasattr(dst, "onsite_basis") else None
+    sc_shape = (dst.species_count,) if obs is None else (dst.species_count, obs)
+    dst.species_coeffs = np.zeros(sc_shape)
     dst.moment_coeffs = np.zeros(dst.alpha_scalar_moments)
 
 
-def _copy_radial_coeffs(src: MTPData, dst: MTPData) -> None:
+def _copy_radial_coeffs(src: MTPData, dst: MTPData, *, scale: float = 1.0) -> None:
     spc = src.species_count
     rfc = src.radial_funcs_count
-    rbs = src.radial_basis.size
-    nrb = rbs * src.magnetic_basis.size**2 if hasattr(src, "magnetic_basis") else rbs
-    dst.radial_coeffs[:spc, :spc, :rfc, :nrb] = src.radial_coeffs
 
-    # Zeros in both radial_coeffs and moment_coeffs may be troublesome during training.
-    # Therefore, new radial parts are initialized by the average of the old ones.
+    srcrcs = src.radial_coeffs
+    dstrcs = dst.radial_coeffs
+    if hasattr(src, "magnetic_basis"):
+        _, _, _, rbs_src, mbs_src, _ = srcrcs.shape
+        nslots_src = mbs_src * mbs_src
 
-    tmp = src.radial_coeffs.mean(axis=0)[None, :, :, :]
-    dst.radial_coeffs[spc:, :spc, :rfc, :nrb] = tmp
+        if src.magnetic_basis.type in {"BChebyshevEven", "ChebyshevEven"}:
+            # BChebyshevEven enumerates basis pairs by anti-diagonal (even total
+            # order ascending).  Slot k encodes the same (T_{i1}, T_{i2}) pair for
+            # any mbs, so the slot index — not the 6D (m,n) position — is the
+            # stable identifier across mbs changes.  Copy in flat-slot space.
+            src_flat = srcrcs.reshape(spc, spc, rfc, rbs_src, nslots_src)
+            dst_flat = dstrcs.reshape(*dstrcs.shape[:4], -1)
+            dst_flat[:spc, :spc, :rfc, :rbs_src, :nslots_src] = src_flat
+            dst_flat[spc:, :spc, :rfc, :rbs_src, :nslots_src] = (
+                scale * src_flat.mean(axis=0)[None]
+            )
+            dst_flat[:spc, spc:, :rfc, :rbs_src, :nslots_src] = (
+                scale * src_flat.mean(axis=1)[:, None]
+            )
+            dst_flat[:spc, :spc, rfc:, :rbs_src, :nslots_src] = (
+                scale * src_flat.mean(axis=2)[:, :, None]
+            )
+        else:
+            # BChebyshev: (m, n) directly indexes T_m x T_n, stable across mbs.
+            # 6D slice embedding is correct.
+            sl = np.s_[:spc, :spc, :rfc, :rbs_src, :mbs_src, :mbs_src]
+            dstrcs[sl] = srcrcs
+            dstrcs[spc:, :spc, :rfc, :rbs_src, :mbs_src, :mbs_src] = (
+                scale * srcrcs.mean(axis=0)[None]
+            )
+            dstrcs[:spc, spc:, :rfc, :rbs_src, :mbs_src, :mbs_src] = (
+                scale * srcrcs.mean(axis=1)[:, None]
+            )
+            dstrcs[:spc, :spc, rfc:, :rbs_src, :mbs_src, :mbs_src] = (
+                scale * srcrcs.mean(axis=2)[:, :, None]
+            )
+    else:
+        # Non-magnetic: last dimension is rbs only, flat copy is correct.
+        nrb = src.radial_basis.size
+        dstrcs[:spc, :spc, :rfc, :nrb] = srcrcs
 
-    tmp = src.radial_coeffs.mean(axis=1)[:, None, :, :]
-    dst.radial_coeffs[:spc, spc:, :rfc, :nrb] = tmp
+        # Zeros in both radial_coeffs and moment_coeffs may be troublesome during
+        # training. Therefore, new radial parts are initialized by the average of
+        # the old ones.
 
-    tmp = src.radial_coeffs.mean(axis=2)[:, :, None, :]
-    dst.radial_coeffs[:spc, :spc, rfc:, :nrb] = tmp
+        dstrcs[spc:, :spc, :rfc, :nrb] = scale * srcrcs.mean(axis=0)[None, :, :, :]
+        dstrcs[:spc, spc:, :rfc, :nrb] = scale * srcrcs.mean(axis=1)[:, None, :, :]
+        dstrcs[:spc, :spc, rfc:, :nrb] = scale * srcrcs.mean(axis=2)[:, :, None, :]
+
+
+_NDIM_2D = 2
 
 
 def _copy_species_coeffs(src: MTPData, dst: MTPData) -> None:
-    dst.species_coeffs[: src.species_count] = src.species_coeffs
+    spc = src.species_count
+    if src.species_coeffs.ndim == _NDIM_2D:
+        obs_src = src.species_coeffs.shape[1]
+        dst.species_coeffs[:spc, :obs_src] = src.species_coeffs[:spc]
+    else:
+        dst.species_coeffs[:spc] = src.species_coeffs[:spc]
 
 
 def _copy_moment_coeffs(src: MTPData, dst: MTPData) -> None:
@@ -126,10 +205,10 @@ def _get_mapping(src: MTPData, dst: MTPData) -> np.ndarray:
     return mapping
 
 
-def upconvert(src: MTPData, dst: MTPData) -> None:
+def upconvert(src: MTPData, dst: MTPData, *, scale: float = 1.0) -> None:
     """Upconvert."""
     _init(src, dst)
-    _copy_radial_coeffs(src, dst)
+    _copy_radial_coeffs(src, dst, scale=scale)
     _copy_species_coeffs(src, dst)
     _copy_moment_coeffs(src, dst)
 
@@ -141,7 +220,7 @@ def upconvert_from_setting(filename_setting: str, comm: DummyMPIComm) -> None:
     src = read_mtp(setting.potentials.trained)
     dst = read_mtp(setting.potentials.initial)
 
-    upconvert(src, dst)
+    upconvert(src, dst, scale=setting.new_coeffs_scale)
 
     if comm.rank == 0:
         write_mtp(setting.potentials.final, dst)

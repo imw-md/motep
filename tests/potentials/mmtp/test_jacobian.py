@@ -101,18 +101,20 @@ def test_jac_forces(
 
     mtp_data: MagMTPData = copy.deepcopy(atoms.calc.engine.mtp_data)
     array = getattr(mtp_data, coeffs)
+    n_param_dims = jac_anl_coeffs.ndim - 2
+    array_iter = array.reshape(jac_anl_coeffs.shape[:n_param_dims])
 
-    for indices, orig in np.ndenumerate(array):
-        array[indices] = orig + dx
+    for indices, orig in np.ndenumerate(array_iter):
+        array_iter[indices] = orig + dx
         atoms.calc.update_parameters(mtp_data)
         fp = atoms.get_forces()
 
-        array[indices] = orig - dx
+        array_iter[indices] = orig - dx
         atoms.calc.update_parameters(mtp_data)
         fm = atoms.get_forces()
 
         jac_nmr[indices] = (fp - fm) / (2.0 * dx)
 
-        array[indices] = orig
+        array_iter[indices] = orig
 
     np.testing.assert_allclose(jac_nmr, jac_anl_coeffs, atol=1e-4)

@@ -13,20 +13,6 @@ from motep.potentials.mtp.data import MTPData
 logger = logging.getLogger(__name__)
 
 
-def _warn_if_neighbors_below_min_dist(
-    neighbor_vectors: npt.NDArray[np.float64],
-    min_dist: float,
-) -> None:
-    distances = np.linalg.norm(neighbor_vectors, axis=-1)
-    min_distance = np.min(distances)
-    if min_distance < min_dist:
-        logger.warning(
-            "Nearest-neighbor distance (%s A) is smaller than min_dist (%s A).",
-            f"{min_distance:.6f}",
-            f"{min_dist:.6f}",
-        )
-
-
 class ModeBase:
     """Base class for operating modes."""
 
@@ -104,16 +90,18 @@ class MomentBasisData(ModeBase):
             self.dgdcs = np.full((spc, spc, rfc, rbs, natoms, 3), np.nan)
             self.dsdcs = np.full((spc, spc, rfc, rbs, 3, 3), np.nan)
 
-    def clean(self, *, jac: bool = True) -> None:
+    def clean(self, *, jac: bool = True, radial: bool = True) -> None:
         """Clean up moment basis properties.
 
         ``jac`` (default True) also zeros the derivative arrays; pass False for
-        an ``efs`` pass, which does not touch them.
+        an ``efs`` pass, which does not touch them. ``radial=False`` keeps the
+        radial-coefficient arrays, which a linear-only pass does not touch.
         """
         self.vatoms[...] = 0.0
         if jac and "train" in self.mode:
             self.dbdris[...] = 0.0
             self.dbdeps[...] = 0.0
+        if jac and radial and "train" in self.mode:
             self.dvdcs[...] = 0.0
             self.dgdcs[...] = 0.0
             self.dsdcs[...] = 0.0
@@ -186,6 +174,7 @@ class EngineWithNeighborlist(ModeBase):
     """Class for getting interatomic vectors and hanling neighbor list."""
 
     static_geometry: bool = False
+    _min_dist_shortfall_warned: float = 0.0
 
     def __init__(self) -> None:
         self.neighbor_list: PrimitiveNeighborList | None = None
@@ -246,11 +235,25 @@ class EngineWithNeighborlist(ModeBase):
         valid_neighbors = self._neighbors >= 0
         neighbor_vectors = interatomic_vectors[valid_neighbors]
         if neighbor_vectors.size:
-            _warn_if_neighbors_below_min_dist(
-                neighbor_vectors,
-                self.mtp_data.radial_basis.min,
-            )
+            self._warn_if_neighbors_below_min_dist(neighbor_vectors)
         return interatomic_vectors
+
+    def _warn_if_neighbors_below_min_dist(
+        self,
+        neighbor_vectors: npt.NDArray[np.float64],
+    ) -> None:
+        """Warn when a neighbor lies further below ``min_dist`` than before."""
+        min_dist = self.mtp_data.radial_basis.min
+        min_distance = np.min(np.linalg.norm(neighbor_vectors, axis=-1))
+        shortfall = min_dist - min_distance
+        if shortfall <= self._min_dist_shortfall_warned:
+            return
+        self._min_dist_shortfall_warned = float(shortfall)
+        logger.warning(
+            "Nearest-neighbor distance (%s A) is smaller than min_dist (%s A).",
+            f"{min_distance:.6f}",
+            f"{min_dist:.6f}",
+        )
 
     def _get_neighbors_and_offsets(self, atoms: Atoms) -> tuple[np.ndarray, np.ndarray]:
         nl = self.neighbor_list
@@ -277,6 +280,9 @@ class EngineWithNeighborlist(ModeBase):
 
 class EngineBase(EngineWithNeighborlist):
     """Engine to compute an MTP."""
+
+    #: Whether ``_calculate`` accepts ``radial=False`` (a linear-only Jacobian).
+    linear_jac: bool = False
 
     def __init__(
         self,
@@ -306,6 +312,7 @@ class EngineBase(EngineWithNeighborlist):
         self.mode = mode
         self.static_geometry = static_geometry
         self._jac_valid = False
+        self._radial_valid = False
 
         self.mbd = MomentBasisData(mode=mode)
         self.rbd = RadialBasisData(mode=mode)
@@ -324,12 +331,12 @@ class EngineBase(EngineWithNeighborlist):
         """
         self.mtp_data = mtp_data
         if self.mtp_data.species.size == 0:
-            self.mtp_data.species = list(range(self.mtp_data.species_count))
+            self.mtp_data.species = self.mtp_data.effective_species()
         state = mtp_data.basis_state()
         changed = not mtp_data.basis_state_equal(state, self._last_state)
         self._last_state = state
         if changed:
-            self._jac_valid = False
+            self._jac_valid = self._radial_valid = False
         return changed
 
     def check_species(self, atoms: Atoms) -> None:
@@ -374,21 +381,28 @@ class EngineBase(EngineWithNeighborlist):
         """Compute energies, forces, and stress."""
         return self._run(atoms, jac=False)
 
-    def jac(self, atoms: Atoms) -> dict:
+    def jac(self, atoms: Atoms, *, radial: bool = True) -> dict:
         """Compute results and populate the parameter-Jacobian basis data.
 
         Requires a ``train``-mode engine; the data are then readable via
         :meth:`get_mbd` / :meth:`get_rbd` / ``jac_*`` until the next ``efs``.
+        ``radial=False`` may skip the radial-coefficient Jacobian (and ``rbd``)
+        on engines with :attr:`linear_jac`; only ``jac_*(radial=False)`` is then
+        readable.
         """
         self._require_train()
-        return self._run(atoms, jac=True)
+        return self._run(atoms, jac=True, radial=radial)
 
-    def _run(self, atoms: Atoms, *, jac: bool) -> dict:
+    def _run(self, atoms: Atoms, *, jac: bool, radial: bool = True) -> dict:
         self.check_species(atoms)
         if self.update_neighbor_list(atoms):
             self.initialize_basis_data(atoms)
 
-        energies, forces, stress = self._calculate(atoms, jac=jac)
+        skip_radial = jac and not radial and self.linear_jac
+        if skip_radial:
+            energies, forces, stress = self._calculate(atoms, jac=jac, radial=False)
+        else:
+            energies, forces, stress = self._calculate(atoms, jac=jac)
 
         self._symmetrize_stress(atoms, stress, jac=jac)
 
@@ -399,6 +413,7 @@ class EngineBase(EngineWithNeighborlist):
         self.results["stress"] = stress.flat[[0, 4, 8, 5, 2, 1]]
 
         self._jac_valid = jac
+        self._radial_valid = jac and not skip_radial
         return self.results
 
     def _symmetrize_stress(
@@ -426,7 +441,7 @@ class EngineBase(EngineWithNeighborlist):
                 self.mbd.dbdeps[:, :, :] = np.nan
                 self.rbd.dqdeps[:, :, :] = np.nan
 
-    def _require_jac(self) -> None:
+    def _require_jac(self, *, radial: bool = False) -> None:
         if not self._jac_valid:
             msg = (
                 "basis-Jacobian data is stale: efs() ran after the last jac() "
@@ -434,6 +449,25 @@ class EngineBase(EngineWithNeighborlist):
                 "derivatives."
             )
             raise RuntimeError(msg)
+        if radial and not self._radial_valid:
+            msg = (
+                "radial basis-Jacobian data is missing: the last jac() was linear-only."
+            )
+            raise RuntimeError(msg)
+
+    def _jac_optimized(self, *, radial: bool, linear_needs_jac: bool) -> list[str]:
+        """Optimized blocks a ``jac_*`` result covers; checks the data are current.
+
+        ``linear_needs_jac=False`` for targets whose linear columns an ``efs``
+        pass already provides (energies).
+        """
+        optimized = self.mtp_data.optimized
+        with_radial = radial and "radial_coeffs" in optimized
+        if with_radial or linear_needs_jac:
+            self._require_jac(radial=with_radial)
+        if radial:
+            return optimized
+        return [o for o in optimized if o != "radial_coeffs"]
 
     def get_mbd(self) -> "MomentBasisData":
         """Return the moment basis data, asserting the Jacobian is current."""
@@ -442,11 +476,13 @@ class EngineBase(EngineWithNeighborlist):
 
     def get_rbd(self) -> "RadialBasisData":
         """Return the radial basis data, asserting the Jacobian is current."""
-        self._require_jac()
+        self._require_jac(radial=True)
         return self.rbd
 
-    def jac_energy(self, atoms: Atoms) -> MTPData:
+    def jac_energy(self, atoms: Atoms, *, radial: bool = True) -> MTPData:
         """Calculate the Jacobian of the energy with respect to the MTP parameters.
+
+        ``radial=False`` leaves out the radial-coefficient columns (also below).
 
         Returns
         -------
@@ -454,8 +490,7 @@ class EngineBase(EngineWithNeighborlist):
             Placeholder of the Jacobian of the energy with respect tothe MTP parameters.
 
         """
-        if "radial_coeffs" in self.mtp_data.optimized:
-            self._require_jac()  # only the radial part reads jac-only data
+        optimized = self._jac_optimized(radial=radial, linear_needs_jac=False)
         sps = self.mtp_data.species
         nbs = list(atoms.numbers)
 
@@ -463,11 +498,11 @@ class EngineBase(EngineWithNeighborlist):
             scaling=0.0,
             moment_coeffs=self.mbd.values.copy(),
             species_coeffs=np.fromiter((nbs.count(s) for s in sps), dtype=float),
-            radial_coeffs=self.mbd.dedcs.copy(),
-            optimized=self.mtp_data.optimized,
+            radial_coeffs=self.mbd.dedcs.copy() if radial else None,
+            optimized=optimized,
         )
 
-    def jac_energies(self, atoms: Atoms) -> Jacobian:
+    def jac_energies(self, atoms: Atoms, *, radial: bool = True) -> Jacobian:
         """Calculate the Jacobian of local energies with respect to the MTP parameters.
 
         Returns
@@ -476,8 +511,7 @@ class EngineBase(EngineWithNeighborlist):
             Jacobian whose ``parameters`` have the shape of `(nparams, natoms)`.
 
         """
-        if "radial_coeffs" in self.mtp_data.optimized:
-            self._require_jac()  # only the radial part reads jac-only data
+        optimized = self._jac_optimized(radial=radial, linear_needs_jac=False)
         number_of_atoms = len(atoms)
         spicies_coeffs = np.full((self.mtp_data.species_count, number_of_atoms), np.nan)
         for i, s in enumerate(self.mtp_data.species):
@@ -487,11 +521,11 @@ class EngineBase(EngineWithNeighborlist):
             scaling=np.zeros((1, number_of_atoms)),
             moment_coeffs=self.mbd.vatoms,
             species_coeffs=spicies_coeffs,
-            radial_coeffs=self.mbd.dvdcs,
-            optimized=self.mtp_data.optimized,
+            radial_coeffs=self.mbd.dvdcs if radial else None,
+            optimized=optimized,
         )
 
-    def jac_forces(self, atoms: Atoms) -> Jacobian:
+    def jac_forces(self, atoms: Atoms, *, radial: bool = True) -> Jacobian:
         """Calculate the Jacobian of the forces with respect to the MTP parameters.
 
         Returns
@@ -500,7 +534,7 @@ class EngineBase(EngineWithNeighborlist):
             Jacobian whose ``parameters`` have the shape of `(nparams, natoms, 3)`.
 
         """
-        self._require_jac()
+        optimized = self._jac_optimized(radial=radial, linear_needs_jac=True)
         spc = self.mtp_data.species_count
         number_of_atoms = len(atoms)
 
@@ -508,11 +542,11 @@ class EngineBase(EngineWithNeighborlist):
             scaling=np.zeros((1, number_of_atoms, 3)),
             moment_coeffs=self.mbd.dbdris * -1.0,
             species_coeffs=np.zeros((spc, number_of_atoms, 3)),
-            radial_coeffs=self.mbd.dgdcs * -1.0,
-            optimized=self.mtp_data.optimized,
+            radial_coeffs=self.mbd.dgdcs * -1.0 if radial else None,
+            optimized=optimized,
         )
 
-    def jac_stress(self, atoms: Atoms) -> Jacobian:
+    def jac_stress(self, atoms: Atoms, *, radial: bool = True) -> Jacobian:
         """Calculate the Jacobian of the forces with respect to the MTP parameters.
 
         Returns
@@ -521,13 +555,13 @@ class EngineBase(EngineWithNeighborlist):
             Jacobian whose ``parameters`` have the shape of `(nparams, 3, 3)`.
 
         """
-        self._require_jac()
+        optimized = self._jac_optimized(radial=radial, linear_needs_jac=True)
         spc = self.mtp_data.species_count
 
         return Jacobian(
             scaling=np.zeros((1, 3, 3)),
             moment_coeffs=self.mbd.dbdeps.copy(),
             species_coeffs=np.zeros((spc, 3, 3)),
-            radial_coeffs=self.mbd.dsdcs.copy(),
-            optimized=self.mtp_data.optimized,
+            radial_coeffs=self.mbd.dsdcs.copy() if radial else None,
+            optimized=optimized,
         )

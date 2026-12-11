@@ -36,29 +36,37 @@ static inline void chebyshev_plain(
 /* ==========================================================================
  * Helper: Calculate radial + magnetic basis values and derivatives
  * Layout: [nrb][n_neighbors] where nrb = rbs * mbs^2
+ * mag_basis_type: 0 = BChebyshev (all mbs² pairs), 2 = BChebyshevEven (packed)
  * ========================================================================== */
 static inline void calc_radial_and_mag_basis(
     int n_neighbors,
     const double *r_abs,
     const double *ms,
-    int radial_basis_size,
+    int rad_basis_size,
     int mag_basis_size,
+    int mag_basis_type,
     double scaling, double min_dist, double max_dist,
-    double mi, double min_mag, double max_mag,
+    double mi,
+    int itype, const int *jtypes,
+    const double *min_mag, const double *max_mag,
     double *basis, double *dbdrs, double *dbdmis, double *dbdmjs)
 {
-    int rbs = radial_basis_size;
+    int rbs = rad_basis_size;
     int mbs = mag_basis_size;
+    int nrb = rbs * mbs * mbs;
 
     double *tmp_rb_vals = (double *)malloc(rbs * sizeof(double));
     double *tmp_drb_drs = (double *)malloc(rbs * sizeof(double));
-    double *tmp_mb1_vals = (double *)malloc(mbs * sizeof(double));
-    double *tmp_mb1_ders = (double *)malloc(mbs * sizeof(double));
-    double *tmp_mb2_vals = (double *)malloc(mbs * sizeof(double));
-    double *tmp_mb2_ders = (double *)malloc(mbs * sizeof(double));
+
+    /* For BChebyshevEven, extend to order 2*(mbs-1) */
+    int max_order = (mag_basis_type == 2) ? (2 * (mbs - 1)) : (mbs - 1);
+    double *tmp_mb1_vals = (double *)malloc((max_order + 1) * sizeof(double));
+    double *tmp_mb1_ders = (double *)malloc((max_order + 1) * sizeof(double));
+    double *tmp_mb2_vals = (double *)malloc((max_order + 1) * sizeof(double));
+    double *tmp_mb2_ders = (double *)malloc((max_order + 1) * sizeof(double));
 
     /* Magnetic basis for central atom (mi) is constant across neighbors */
-    chebyshev_plain(mi, mbs, min_mag, max_mag, tmp_mb1_vals, tmp_mb1_ders);
+    chebyshev_plain(mi, max_order + 1, min_mag[itype], max_mag[itype], tmp_mb1_vals, tmp_mb1_ders);
 
     for (int j = 0; j < n_neighbors; j++)
     {
@@ -67,32 +75,65 @@ static inline void calc_radial_and_mag_basis(
                         tmp_rb_vals, tmp_drb_drs);
 
         /* Magnetic basis for neighbor j */
-        chebyshev_plain(ms[j], mbs, min_mag, max_mag, tmp_mb2_vals, tmp_mb2_ders);
+        chebyshev_plain(ms[j], max_order + 1, min_mag[jtypes[j]], max_mag[jtypes[j]], tmp_mb2_vals, tmp_mb2_ders);
 
         for (int irb = 0; irb < rbs; irb++)
         {
             double rb_val = tmp_rb_vals[irb];
             double rb_der = tmp_drb_drs[irb];
 
-            for (int imb1 = 0; imb1 < mbs; imb1++)
+            if (mag_basis_type == 0)
             {
-                double bm1 = tmp_mb1_vals[imb1];
-                double dm1 = tmp_mb1_ders[imb1];
-
-                for (int imb2 = 0; imb2 < mbs; imb2++)
+                /* --- BChebyshev: all mbs² pairs, no TRS filtering --- */
+                for (int imb1 = 0; imb1 < mbs; imb1++)
                 {
-                    double bm2 = tmp_mb2_vals[imb2];
-                    double dm2 = tmp_mb2_ders[imb2];
+                    double bm1 = tmp_mb1_vals[imb1];
+                    double dm1 = tmp_mb1_ders[imb1];
 
-                    int ind = irb * mbs * mbs + imb1 * mbs + imb2;
-                    int idx = ind * n_neighbors + j;
+                    for (int imb2 = 0; imb2 < mbs; imb2++)
+                    {
+                        double bm2 = tmp_mb2_vals[imb2];
+                        double dm2 = tmp_mb2_ders[imb2];
 
-                    basis[idx] = rb_val * bm1 * bm2;
-                    dbdrs[idx] = rb_der * bm1 * bm2;
-                    if (dbdmis)
-                        dbdmis[idx] = rb_val * dm1 * bm2;
-                    if (dbdmjs)
-                        dbdmjs[idx] = rb_val * bm1 * dm2;
+                        int ind = irb * mbs * mbs + imb1 * mbs + imb2;
+                        int idx = ind * n_neighbors + j;
+
+                        basis[idx] = rb_val * bm1 * bm2;
+                        dbdrs[idx] = rb_der * bm1 * bm2;
+                        if (dbdmis)
+                            dbdmis[idx] = rb_val * dm1 * bm2;
+                        if (dbdmjs)
+                            dbdmjs[idx] = rb_val * bm1 * dm2;
+                    }
+                }
+            }
+            else if (mag_basis_type == 2)
+            {
+                /* --- BChebyshevEven: same-parity-packed --- */
+                /* Anti-diagonal enumeration (total order ascending, then i1 ascending) */
+                int slot = 0;
+                for (int order = 0; order <= max_order; order += 2)
+                {
+                    for (int i1 = 0; i1 <= order; i1++)
+                    {
+                        int i2 = order - i1;
+                        double bm1 = tmp_mb1_vals[i1];
+                        double dm1 = tmp_mb1_ders[i1];
+                        double bm2 = tmp_mb2_vals[i2];
+                        double dm2 = tmp_mb2_ders[i2];
+
+                        int ind = irb * mbs * mbs + slot;
+                        int idx = ind * n_neighbors + j;
+
+                        basis[idx] = rb_val * bm1 * bm2;
+                        dbdrs[idx] = rb_der * bm1 * bm2;
+                        if (dbdmis)
+                            dbdmis[idx] = rb_val * dm1 * bm2;
+                        if (dbdmjs)
+                            dbdmjs[idx] = rb_val * bm1 * dm2;
+
+                        slot++;
+                    }
                 }
             }
         }
@@ -615,6 +656,37 @@ static inline void calc_mag_basic_moments_jac_radial_coeffs(
             }
         }
     }
+}
+
+/* ==========================================================================
+ * Helper: BChebyshevEven onsite basis for a single magnetic moment.
+ *
+ * Evaluates T_0, T_2, T_4, ..., T_{2*(obs-1)} at mi and fills
+ * phi[obs] and dphi[obs].  With obs=1 this reduces to phi={1}, dphi={0},
+ * recovering the legacy scalar energy-offset exactly.
+ * ========================================================================== */
+static inline void calc_onsite_basis(
+    double mi, int obs,
+    double min_onsite, double max_onsite,
+    double *phi, double *dphi)
+{
+    if (obs == 1)
+    {
+        phi[0] = 1.0;
+        dphi[0] = 0.0;
+        return;
+    }
+    int max_order = 2 * (obs - 1);
+    double *all_vals = (double *)malloc((max_order + 1) * sizeof(double));
+    double *all_ders = (double *)malloc((max_order + 1) * sizeof(double));
+    chebyshev_plain(mi, max_order + 1, min_onsite, max_onsite, all_vals, all_ders);
+    for (int k = 0; k < obs; k++)
+    {
+        phi[k] = all_vals[2 * k];
+        dphi[k] = all_ders[2 * k];
+    }
+    free(all_vals);
+    free(all_ders);
 }
 
 #endif /* MMTP_CEXT_KERNELS_H */

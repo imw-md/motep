@@ -137,6 +137,8 @@ def _read_image(file: TextIO, species: list[int] | None) -> Atoms:
         _set_stress(atoms, stress)
     if any(k in atomdata for k in ("magmom_x", "magmom_y", "magmom_z")):
         _set_magmoms(atoms, atomdata)
+    if any(k in atomdata for k in ("en_der_mx", "en_der_my", "en_der_mz")):
+        _set_mgrad(atoms, atomdata)
     atoms.info = info  # added PK
     return atoms
 
@@ -162,6 +164,20 @@ def _set_magmoms(atoms: Atoms, atomdata: dict) -> None:
     if len(cols) <= 1:
         magmoms = magmoms[:, cols[0]] if len(cols) == 1 else np.zeros(n)
     atoms.calc.results["magmoms"] = magmoms
+
+
+def _set_mgrad(atoms: Atoms, atomdata: dict) -> None:
+    keys = ["en_der_mx", "en_der_my", "en_der_mz"]
+    n = len(atoms)
+    mgrad = list(zip(*[atomdata.get(_, [0.0] * n) for _ in keys], strict=True))
+    # The MLIP `.cfg` `en_der_m*` columns store the negative of the energy
+    # derivative with respect to the magnetic moment, whereas internally
+    # `mgrad` follows the `+dE/dm` convention (see the engines).
+    mgrad = -np.array(mgrad)
+    cols = np.where(~(mgrad == 0).all(axis=0))[0]
+    if len(cols) <= 1:
+        mgrad = mgrad[:, cols[0]] if len(cols) == 1 else np.zeros(n)
+    atoms.calc.results["mgrad"] = mgrad
 
 
 def _parse_value(value: str) -> int | float | bool:
@@ -269,34 +285,55 @@ def _write_supercell(file: TextIO, atoms: Atoms) -> None:
         file.write("\n")
 
 
+def _expand_vector(values: np.ndarray, n: int) -> np.ndarray:
+    values = np.asarray(values, dtype=float)
+    if values.ndim == 1:
+        out = np.zeros((n, 3))
+        out[:, 0] = values
+        return out
+    return values
+
+
+def _atom_data_columns(atoms: Atoms) -> list[tuple[list[str], np.ndarray, str]]:
+    n = len(atoms)
+    results = atoms.calc.results
+    columns = []
+    if "forces" in results:
+        forces = np.asarray(results["forces"], dtype=float)
+        columns.append((["fx", "fy", "fz"], forces, " {:11.6f}"))
+    magmoms = results.get("magmoms")
+    if magmoms is None and "mgrad" in results and "initial_magmoms" in atoms.arrays:
+        magmoms = atoms.arrays["initial_magmoms"]
+    if magmoms is not None:
+        magmoms = _expand_vector(magmoms, n)
+        columns.append((["magmom_x", "magmom_y", "magmom_z"], magmoms, " {:13.6f}"))
+    if "mgrad" in results:
+        # `en_der_m*` stores `-dE/dm`, the negative of the internal `mgrad`.
+        en_der_m = -_expand_vector(results["mgrad"], n)
+        columns.append((["en_der_mx", "en_der_my", "en_der_mz"], en_der_m, " {:13.6f}"))
+    if "nbh_grades" in results:
+        grades = np.asarray(results["nbh_grades"], dtype=float).reshape(n, 1)
+        columns.append((["nbh_grades"], grades, "{:17.5f}"))
+    return columns
+
+
 def _write_atom_data(file: TextIO, atoms: Atoms, species: list[int]) -> None:
-    line = " AtomData:  id type "
-    file.write(line)
+    columns = _atom_data_columns(atoms)
+
+    file.write(" AtomData:  id type ")
     file.writelines(f"{_:>14s}" for _ in ["cartes_x", "cartes_y", "cartes_z"])
-    if "forces" in atoms.calc.results:
-        file.write(" ")
-        file.writelines(f"{_:>12s}" for _ in ["fx", "fy", "fz"])
-    if "nbh_grades" in atoms.calc.results:
-        file.write("       nbh_grades")
+    for headers, *_ in columns:
+        file.writelines(f"{_:>14s}" for _ in headers)
     file.write("\n")
 
-    numbers = atoms.get_atomic_numbers()
     positions = atoms.get_positions()
-    if "forces" in atoms.calc.results:
-        forces = atoms.calc.results["forces"]
-    if "nbh_grades" in atoms.calc.results:
-        grades = atoms.calc.results["nbh_grades"]
-
-    for i, number in enumerate(numbers):
+    for i, number in enumerate(atoms.get_atomic_numbers()):
         file.write(f"    {i + 1:10d}")
         file.write(f" {species.index(number):4d}")
         file.write(" ")
         file.writelines(f" {positions[i, j]:13.6f}" for j in range(3))
-        if "forces" in atoms.calc.results:
-            file.write(" ")
-            file.writelines(f" {forces[i, j]:11.6f}" for j in range(3))
-        if "nbh_grades" in atoms.calc.results:
-            file.write(f"{grades[i]:17.5f}")
+        for _, data, fmt in columns:
+            file.writelines(fmt.format(value) for value in data[i])
         file.write("\n")
 
 

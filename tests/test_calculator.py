@@ -166,3 +166,23 @@ def test_warning_if_neighbors_are_below_min_dist(
 
     assert "smaller than min_dist" in caplog.text
     assert not np.isclose(energy, energy_ref)
+
+
+def test_warning_below_min_dist_only_for_new_shortest(
+    data_path: pathlib.Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Warn again only when a neighbor comes closer than any warned before."""
+    path = data_path / "fitting/molecules/291/10"
+    atoms = read_cfg(path / "out.cfg", index=0)
+    mtp_data = read_mtp(path / "pot.mtp")
+    mtp_data.radial_basis.min = 1.5
+    atoms.calc = MTP(mtp_data)
+    with caplog.at_level(logging.WARNING):
+        atoms.get_potential_energy()
+        atoms.positions *= 1.01
+        atoms.get_potential_energy()
+        assert caplog.text.count("smaller than min_dist") == 1
+        atoms.positions *= 0.9
+        atoms.get_potential_energy()
+        assert caplog.text.count("smaller than min_dist") == 2

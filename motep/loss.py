@@ -486,16 +486,17 @@ class LossFunctionBase(ABC):
         for i in range(self.comm.rank, ncnf, self.comm.size):
             self.images[i].get_potential_energy()
 
-    def _run_jac_calculations(self) -> None:
+    def _run_jac_calculations(self, *, radial: bool = True) -> None:
         """Run Jacobian passes, populating engine basis data on each image."""
         ncnf = len(self.images)
         for i in range(self.comm.rank, ncnf, self.comm.size):
             atoms = self.images[i]
             calc = atoms.calc
             if isinstance(calc, MMTP):
-                calc.compute_jacobian(atoms, mgrad="mgrad" in calc.targets)
+                mgrad = "mgrad" in calc.targets
+                calc.compute_jacobian(atoms, mgrad=mgrad, radial=radial)
             else:
-                calc.compute_jacobian(atoms)
+                calc.compute_jacobian(atoms, radial=radial)
 
     def broadcast_results(self) -> None:
         """Broadcast data."""
@@ -528,7 +529,10 @@ class LossFunctionBase(ABC):
                     engine = calc.engine
                     self.comm.send(engine.mbd, dest=0, tag=i + ncnf)
                     self.comm.send(engine.rbd, dest=0, tag=i + 2 * ncnf)
-                    cache = {"_jac_valid": engine._jac_valid}
+                    cache = {
+                        "_jac_valid": engine._jac_valid,
+                        "_radial_valid": engine._radial_valid,
+                    }
                     if hasattr(engine, "_mgrad_valid"):
                         cache["_mgrad_valid"] = engine._mgrad_valid
                     self.comm.send(cache, dest=0, tag=i + 3 * ncnf)
@@ -562,6 +566,192 @@ class LossFunctionBase(ABC):
         if self.loss_mgrad.idcs_mgd.size and self.setting.mgrad_weight:
             jac += self.setting.mgrad_weight * self.loss_mgrad.jac()
         return jac
+
+    def linear_block_size(self) -> int:
+        """Size of the linear (moment + species) blocks of the parameters."""
+        slices = self.mtp_data.parameter_slices()
+        linear = ("moment_coeffs", "species_coeffs")
+        return sum(slices[k].stop - slices[k].start for k in linear if k in slices)
+
+    def gauss_newton_system(
+        self,
+        parameters: npt.NDArray[np.float64] | None,
+        *,
+        linear: bool = False,
+    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], float]:
+        """Accumulate the Gauss-Newton normal equations of the data misfit.
+
+        The loss is a weighted sum of squared residuals; with ``J`` the
+        Jacobian of the weighted residuals with respect to the optimized
+        parameters, this returns ``(hess, grad, loss)`` where ``grad = 2 Jᵀr``
+        equals :meth:`jac` and ``hess = 2 JᵀJ`` is the (positive-semidefinite)
+        Gauss-Newton approximation of the loss Hessian. ``J`` itself is never
+        materialized: each rank accumulates the contributions of its own
+        images from the engine's analytic per-target Jacobians, and the
+        results are summed with one ``Allreduce`` per array, so the
+        communication volume is independent of the dataset size.
+
+        With ``linear`` only the leading linear (moment + species) block is
+        assembled, from a Jacobian pass that may skip the radial-coefficient
+        derivatives: ``hess`` is ``H_LL`` and ``grad`` is ``g_L``.
+
+        Returns
+        -------
+        tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], float]
+            ``(hess, grad, loss)``.
+
+        """
+        parameters = self.comm.bcast(parameters, root=0)
+        # A Jacobian pass must populate the engine basis data consumed below by
+        # ``jac_energy``/``jac_forces``/...; the efs-only ``__call__`` does not.
+        # ``calc_basis`` runs that pass (the loss engines are train-mode) and
+        # returns the loss at the same parameters.
+        loss_value = self.calc_basis(parameters, radial=not linear)
+
+        ncnf = len(self.images)
+        if linear:
+            nprm = self.linear_block_size()
+        else:
+            nprm = self.mtp_data.number_of_parameters_optimized
+        hess_cnf = np.zeros((nprm, nprm))
+        grad_cnf = np.zeros(nprm)
+        # Some BLAS backends raise spurious float warnings from ``matmul`` even
+        # for finite operands; the accumulated arrays are validated by tests.
+        with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+            for i in range(self.comm.rank, ncnf, self.comm.size):
+                for coeff, jac, residual in self._residual_blocks(i, radial=not linear):
+                    jac_mat = np.ascontiguousarray(jac.reshape(nprm, -1))
+                    grad_cnf += (2.0 * coeff) * (jac_mat @ residual.ravel())
+                    hess_cnf += (2.0 * coeff) * (jac_mat @ jac_mat.T)
+        hess_all = np.empty_like(hess_cnf)
+        grad_all = np.empty_like(grad_cnf)
+        self.comm.Allreduce(hess_cnf, hess_all)
+        self.comm.Allreduce(grad_cnf, grad_all)
+        return hess_all, grad_all, loss_value
+
+    def _residual_blocks(
+        self,
+        i: int,
+        *,
+        radial: bool = True,
+    ) -> list[tuple[float, npt.NDArray[np.float64], npt.NDArray[np.float64]]]:
+        """``(coeff, jac, residual)`` per active target for configuration ``i``.
+
+        ``coeff`` is the per-residual squared-error weight (so ``loss`` over
+        this image is ``sum coeff * residual**2``), ``jac`` the engine's
+        analytic Jacobian of that property with respect to the optimized
+        parameters, and ``residual`` the ``result - target`` difference. The
+        weights mirror those applied in the ``LossFunction*.calculate`` methods
+        so that ``2 Jᵀr`` reproduces :meth:`jac`.
+
+        Returns
+        -------
+        list[tuple[float, npt.NDArray, npt.NDArray]]
+            One ``(coeff, jac, residual)`` per active target type.
+
+        """
+        builders = (
+            self._block_energy,
+            self._block_forces,
+            self._block_stress,
+            self._block_mgrad,
+        )
+        return [
+            block
+            for build in builders
+            if (block := build(i, radial=radial)) is not None
+        ]
+
+    def _block_energy(
+        self,
+        i: int,
+        *,
+        radial: bool = True,
+    ) -> tuple[float, np.ndarray, np.ndarray] | None:
+        ls = self.loss_energy
+        if not self.setting.energy_weight:
+            return None
+        atoms = self.images[i]
+        c = self.setting.energy_weight * ls.configuration_weight[i]
+        if ls.energy_per_atom:
+            c *= ls.inverse_numbers_of_atoms[i] ** 2
+        if ls.energy_per_conf:
+            c /= len(self.images)
+        residual = np.atleast_1d(
+            atoms.calc.results["energy"] - atoms.calc.targets["energy"],
+        )
+        return (
+            c,
+            atoms.calc.engine.jac_energy(atoms, radial=radial).parameters,
+            residual,
+        )
+
+    def _block_forces(
+        self,
+        i: int,
+        *,
+        radial: bool = True,
+    ) -> tuple[float, np.ndarray, np.ndarray] | None:
+        ls = self.loss_forces
+        if not self.setting.forces_weight or i not in ls.idcs_frc:
+            return None
+        atoms = self.images[i]
+        c = self.setting.forces_weight * ls.configuration_weight[i]
+        if ls.forces_per_atom:
+            c *= ls.inverse_numbers_of_atoms[i]
+        if ls.forces_per_conf:
+            c /= len(self.images)
+        residual = atoms.calc.results["forces"] - atoms.calc.targets["forces"]
+        return (
+            c,
+            atoms.calc.engine.jac_forces(atoms, radial=radial).parameters,
+            residual,
+        )
+
+    def _block_stress(
+        self,
+        i: int,
+        *,
+        radial: bool = True,
+    ) -> tuple[float, np.ndarray, np.ndarray] | None:
+        ls = self.loss_stress
+        if not self.setting.stress_weight or i not in ls.idcs_str:
+            return None
+        atoms = self.images[i]
+        full = voigt_6_to_full_3x3_stress
+        c = self.setting.stress_weight * ls.configuration_weight[i]
+        if ls.stress_times_volume:
+            c *= ls.volumes[i] ** 2
+            if ls.energy_per_atom:
+                c *= ls.inverse_numbers_of_atoms[i] ** 2
+        if ls.stress_per_conf:
+            c /= len(self.images)
+        residual = full(atoms.calc.results["stress"]) - full(
+            atoms.calc.targets["stress"],
+        )
+        return (
+            c,
+            atoms.calc.engine.jac_stress(atoms, radial=radial).parameters,
+            residual,
+        )
+
+    def _block_mgrad(
+        self,
+        i: int,
+        *,
+        radial: bool = True,
+    ) -> tuple[float, np.ndarray, np.ndarray] | None:
+        ls = self.loss_mgrad
+        if not self.setting.mgrad_weight or i not in ls.idcs_mgd:
+            return None
+        atoms = self.images[i]
+        c = self.setting.mgrad_weight * ls.configuration_weight[i]
+        if ls.mgrad_per_atom:
+            c *= ls.inverse_numbers_of_atoms[i]
+        if ls.mgrad_per_conf:
+            c /= len(self.images)
+        residual = atoms.calc.results["mgrad"] - atoms.calc.targets["mgrad"]
+        return c, atoms.calc.engine.jac_mgrad(atoms, radial=radial).parameters, residual
 
 
 class ErrorPrinter:
@@ -753,16 +943,19 @@ class LossFunction(LossFunctionBase):
             atoms.calc.update_parameters(self.mtp_data)
         return self.calc_loss_function()
 
-    def _jacobian_pass(self, parameters: list[float]) -> None:
+    def _jacobian_pass(self, parameters: list[float], *, radial: bool = True) -> None:
         parameters = self.comm.bcast(parameters, root=0)
         self.mtp_data.parameters = parameters
         for atoms in self.images:
             atoms.calc.update_parameters(self.mtp_data)
-        self._run_jac_calculations()
+        self._run_jac_calculations(radial=radial)
 
-    def calc_basis(self, parameters: list[float]) -> float:
-        """Populate engine basis data and return the loss value."""
-        self._jacobian_pass(parameters)
+    def calc_basis(self, parameters: list[float], *, radial: bool = True) -> float:
+        """Populate engine basis data and return the loss value.
+
+        ``radial=False`` may skip the radial-coefficient Jacobian.
+        """
+        self._jacobian_pass(parameters, radial=radial)
         return self._sum_loss()
 
     def jac(self, parameters: list[float]) -> npt.NDArray[np.float64]:

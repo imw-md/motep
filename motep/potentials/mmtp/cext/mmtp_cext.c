@@ -11,9 +11,13 @@ void calc_mag_run(
     const double *ms,
     const int *itypes, const int *jtype,
     double scaling, double min_dist, double max_dist,
-    double min_mag, double max_mag,
-    int radial_basis_size,
+    const double *min_mag, const double *max_mag,
+    int rad_basis_size,
     int mag_basis_size,
+    int mag_basis_type,
+    int onsite_basis_size,
+    int onsite_basis_type,
+    const double *min_onsite, const double *max_onsite,
     const double *radial_coeffs,
     int species_count, int radial_funcs_count,
     const double *species_coeffs,
@@ -29,16 +33,34 @@ void calc_mag_run(
     double *gradient,
     double *grad_mag_i,
     double *grad_mag_j,
-    double *mbd_vatoms)
+    double *mbd_vatoms,
+    double *onsite_phi,
+    double *onsite_mgrad)
 {
-    int rbs = radial_basis_size;
+    int rbs = rad_basis_size;
     int mbs = mag_basis_size;
     int nrb = rbs * mbs * mbs;
+    int obs = onsite_basis_size;
 
+    /* --- Onsite energy; its gradient is added after the neighbor reduction --- */
+    double *phi = (double *)malloc(obs * sizeof(double));
+    double *dphi = (double *)malloc(obs * sizeof(double));
     for (int i = 0; i < n_atoms; i++)
     {
-        energies[i] = species_coeffs[itypes[i]];
+        int itype = itypes[i];
+        calc_onsite_basis(ms[i], obs, min_onsite[itype], max_onsite[itype], phi, dphi);
+        energies[i] = 0.0;
+        onsite_mgrad[i] = 0.0;
+        for (int k = 0; k < obs; k++)
+        {
+            double c = species_coeffs[itype * obs + k];
+            energies[i] += c * phi[k];
+            onsite_mgrad[i] += c * dphi[k];
+            onsite_phi[i * obs + k] = phi[k];
+        }
     }
+    free(phi);
+    free(dphi);
 
     memset(gradient, 0, n_atoms * n_neighbors * 3 * sizeof(double));
     memset(grad_mag_i, 0, n_atoms * n_neighbors * sizeof(double));
@@ -77,10 +99,12 @@ void calc_mag_run(
             ms_neighbors,
             rbs,
             mbs,
+            mag_basis_type,
             scaling,
             min_dist,
             max_dist,
             ms[i],
+            itype, jtype_i,
             min_mag,
             max_mag,
             basis,
@@ -241,9 +265,13 @@ void calc_mag_train(
     const int *itypes,
     const int *jtype,
     double scaling, double min_dist, double max_dist,
-    double min_mag, double max_mag,
-    int radial_basis_size,
+    const double *min_mag, const double *max_mag,
+    int rad_basis_size,
     int mag_basis_size,
+    int mag_basis_type,
+    int onsite_basis_size,
+    int onsite_basis_type,
+    const double *min_onsite, const double *max_onsite,
     const double *radial_coeffs,
     int species_count, int radial_funcs_count,
     const double *species_coeffs,
@@ -264,16 +292,31 @@ void calc_mag_train(
     double *mbd_dbdeps,
     double *mbd_dvdcs,
     double *mbd_dgdcs,
-    double *mbd_dsdcs)
+    double *mbd_dsdcs,
+    double *onsite_phi)
 {
-    int rbs = radial_basis_size;
+    int rbs = rad_basis_size;
     int mbs = mag_basis_size;
     int nrb = rbs * mbs * mbs;
+    int obs = onsite_basis_size;
 
+    /* --- Onsite energy and basis values (for dE/d species_coeffs) --- */
+    double *phi = (double *)malloc(obs * sizeof(double));
+    double *dphi = (double *)malloc(obs * sizeof(double));
     for (int i = 0; i < n_atoms; i++)
     {
-        energies[i] = species_coeffs[itypes[i]];
+        int itype = itypes[i];
+        calc_onsite_basis(ms[i], obs, min_onsite[itype], max_onsite[itype], phi, dphi);
+        energies[i] = 0.0;
+        for (int k = 0; k < obs; k++)
+        {
+            double c = species_coeffs[itype * obs + k];
+            energies[i] += c * phi[k];
+            onsite_phi[i * obs + k] = phi[k];
+        }
     }
+    free(phi);
+    free(dphi);
 
     for (int i = 0; i < n_atoms; i++)
     {
@@ -303,10 +346,12 @@ void calc_mag_train(
             ms_neighbors,
             rbs,
             mbs,
+            mag_basis_type,
             scaling,
             min_dist,
             max_dist,
             ms[i],
+            itype, jtype_i,
             min_mag,
             max_mag,
             basis,
@@ -459,9 +504,13 @@ void calc_mag_train_mgrad(
     const int *itypes,
     const int *jtype,
     double scaling, double min_dist, double max_dist,
-    double min_mag, double max_mag,
-    int radial_basis_size,
+    const double *min_mag, const double *max_mag,
+    int rad_basis_size,
     int mag_basis_size,
+    int mag_basis_type,
+    int onsite_basis_size,
+    int onsite_basis_type,
+    const double *min_onsite, const double *max_onsite,
     const double *radial_coeffs,
     int species_count, int radial_funcs_count,
     const double *species_coeffs,
@@ -485,16 +534,36 @@ void calc_mag_train_mgrad(
     double *mbd_dvdcs,
     double *mbd_dgdcs,
     double *mbd_dgmdcs,
-    double *mbd_dsdcs)
+    double *mbd_dsdcs,
+    double *onsite_phi,
+    double *onsite_dphi,
+    double *onsite_mgrad)
 {
-    int rbs = radial_basis_size;
+    int rbs = rad_basis_size;
     int mbs = mag_basis_size;
     int nrb = rbs * mbs * mbs;
+    int obs = onsite_basis_size;
 
+    /* --- Onsite energy, basis values, and gradients --- */
+    double *phi = (double *)malloc(obs * sizeof(double));
+    double *dphi = (double *)malloc(obs * sizeof(double));
     for (int i = 0; i < n_atoms; i++)
     {
-        energies[i] = species_coeffs[itypes[i]];
+        int itype = itypes[i];
+        calc_onsite_basis(ms[i], obs, min_onsite[itype], max_onsite[itype], phi, dphi);
+        energies[i] = 0.0;
+        onsite_mgrad[i] = 0.0;
+        for (int k = 0; k < obs; k++)
+        {
+            double c = species_coeffs[itype * obs + k];
+            energies[i] += c * phi[k];
+            onsite_phi[i * obs + k] = phi[k];
+            onsite_dphi[i * obs + k] = dphi[k];
+            onsite_mgrad[i] += c * dphi[k];
+        }
     }
+    free(phi);
+    free(dphi);
 
     for (int i = 0; i < n_atoms; i++)
     {
@@ -526,10 +595,12 @@ void calc_mag_train_mgrad(
             ms_neighbors,
             rbs,
             mbs,
+            mag_basis_type,
             scaling,
             min_dist,
             max_dist,
             ms[i],
+            itype, jtype_i,
             min_mag,
             max_mag,
             basis,
