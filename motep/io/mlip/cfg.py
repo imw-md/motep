@@ -301,8 +301,11 @@ def _atom_data_columns(atoms: Atoms) -> list[tuple[list[str], np.ndarray, str]]:
     if "forces" in results:
         forces = np.asarray(results["forces"], dtype=float)
         columns.append((["fx", "fy", "fz"], forces, " {:11.6f}"))
-    if "magmoms" in results:
-        magmoms = _expand_vector(results["magmoms"], n)
+    magmoms = results.get("magmoms")
+    if magmoms is None and "mgrad" in results and "initial_magmoms" in atoms.arrays:
+        magmoms = atoms.arrays["initial_magmoms"]
+    if magmoms is not None:
+        magmoms = _expand_vector(magmoms, n)
         columns.append((["magmom_x", "magmom_y", "magmom_z"], magmoms, " {:13.6f}"))
     if "mgrad" in results:
         # `en_der_m*` stores `-dE/dm`, the negative of the internal `mgrad`.

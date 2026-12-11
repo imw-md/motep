@@ -3,6 +3,8 @@
 import pathlib
 
 import numpy as np
+from ase import Atoms
+from ase.calculators.singlepoint import SinglePointCalculator
 
 import motep.io
 from motep.io.mlip.cfg import read_cfg, write_cfg
@@ -120,6 +122,17 @@ def test_roundtrip_mgrad(tmp_path: pathlib.Path) -> None:
     )
     # The written `en_der_mx` column must again be `-mgrad`.
     np.testing.assert_allclose(atoms.calc.results["mgrad"], -np.array(en_der_mx))
+
+
+def test_write_fixed_moments_with_mgrad(tmp_path: pathlib.Path) -> None:
+    """Fixed moments, kept only as initial moments, are written with ``mgrad``."""
+    atoms = Atoms("Fe3", positions=[[0, 0, 0], [2, 0, 0], [4, 0, 0]])
+    atoms.set_initial_magnetic_moments([1.0, -2.0, 2.5])
+    atoms.calc = SinglePointCalculator(atoms, energy=0.0)
+    atoms.calc.results["mgrad"] = np.ones(3)
+    write_cfg(tmp_path / "fixed.cfg", atoms)
+    back = read_cfg(tmp_path / "fixed.cfg")
+    np.testing.assert_allclose(back.calc.results["magmoms"], [1.0, -2.0, 2.5])
 
 
 def test_roundtrip(data_path: pathlib.Path, tmp_path: pathlib.Path) -> None:
