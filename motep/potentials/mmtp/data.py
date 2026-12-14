@@ -52,6 +52,7 @@ class MagMTPData(MTPData):
     onsite_basis: SymmetricBasisData = field(
         default_factory=lambda: SymmetricBasisData(size=np.int32(1)),
     )
+    time_reversal_average: bool = True
 
     def basis_state(self) -> tuple:
         """Extend the base snapshot with the magnetic and onsite basis descriptors.
@@ -66,6 +67,7 @@ class MagMTPData(MTPData):
             _copy_array(mb.min),
             _copy_array(mb.max),
             int(mb.size),
+            self.time_reversal_average,
             *onsite,
         )
 
@@ -95,7 +97,7 @@ class MagMTPData(MTPData):
         if ob.size > 1 and np.any(np.isnan(ob.max)):
             self.onsite_basis.max = mb.max
         if not ob.type:
-            self.onsite_basis.type = "BChebyshevEven"  # Hard-coded as even
+            self.onsite_basis.type = "BChebyshevEven"
         # Promote 1-D species_coeffs (spc,) → (spc, obs).
         obs = self.onsite_basis.size
         if self.species_coeffs is not None and self.species_coeffs.ndim == 1:

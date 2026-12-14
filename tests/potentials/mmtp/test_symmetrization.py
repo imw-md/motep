@@ -39,19 +39,11 @@ def _inject_odd_content(mtp_data) -> None:
 
 
 @pytest.mark.parametrize("level", [2, 4, 6])
-def test_rbanymagn_is_energy_level_pm_average(
+def test_time_reversal_average_is_pm_average(
     level: int,
     data_path: pathlib.Path,
 ) -> None:
-    """``RBAnyMagn`` must equal the +/-m energy-level symmetrization.
-
-    Time-reversal symmetrization to the *site energy* (after the nonlinear
-    moment contraction), i.e.  ``E = 1/2 (E(+m) + E(-m))`` evaluated with the
-    full Chebyshev basis. This cannot be reproduced by a per-pair coefficient
-    transform, so the engine evaluates at +m and -m and averages. Here we check
-    the engine's RBAnyMagn result against that average computed by hand from the
-    same coefficients read as plain ``BChebyshev``.
-    """
+    """``time_reversal_average`` gives ``E = 1/2 (E(+m) + E(-m))``."""
     path = data_path / "original/mag"
     mtp_path = path / f"{level:02d}.mmtp"
     if not mtp_path.exists():
@@ -60,16 +52,13 @@ def test_rbanymagn_is_energy_level_pm_average(
     atoms = read_cfg(path / "mag.cfg", index=-1)
     magmoms = atoms.get_magnetic_moments()
 
-    # Engine result with the symmetrized basis type.
     sym_data = read_mmtp(mtp_path)
     _inject_odd_content(sym_data)
-    sym_data.magnetic_basis.type = "RBAnyMagn"
     sym = _snapshot(CExtMagMTPEngine(sym_data).efs(atoms, magmoms=magmoms))
 
-    # Manual +/-m average using the same coefficients as plain BChebyshev.
     bch_data = read_mmtp(mtp_path)
     _inject_odd_content(bch_data)
-    bch_data.magnetic_basis.type = "BChebyshev"
+    bch_data.time_reversal_average = False
     res_p = _snapshot(CExtMagMTPEngine(bch_data).efs(atoms, magmoms=magmoms))
     res_m = _snapshot(CExtMagMTPEngine(bch_data).efs(atoms, magmoms=-magmoms))
 
@@ -86,16 +75,15 @@ def test_rbanymagn_is_energy_level_pm_average(
     np.testing.assert_allclose(
         sym["mgrad"], 0.5 * (res_p["mgrad"] - res_m["mgrad"]), rtol=0, atol=1e-10
     )
-    # Symmetrization must actually change the answer (odd-pair contributions).
     assert not np.allclose(sym["energy"], res_p["energy"])
 
 
 @pytest.mark.parametrize("level", [2, 4, 6])
-def test_rbanymagn_run_train_consistency(
+def test_time_reversal_average_run_train_consistency(
     level: int,
     data_path: pathlib.Path,
 ) -> None:
-    """``RBAnyMagn`` must give identical E/F/stress/mgrad across modes.
+    """``time_reversal_average`` gives identical E/F/stress/mgrad across modes.
 
     The ``train`` and ``train_mgrad`` engines symmetrize the parameter
     Jacobians as well, so their energy/forces/stress must match the ``run``
@@ -116,7 +104,6 @@ def test_rbanymagn_run_train_consistency(
     def _run(mode: str) -> dict:
         mtp_data = read_mmtp(mtp_path)
         _inject_odd_content(mtp_data)
-        mtp_data.magnetic_basis.type = "RBAnyMagn"
         engine = CExtMagMTPEngine(mtp_data, mode=mode)
         if mode == "run":
             result = engine.efs(atoms, magmoms=magmoms)

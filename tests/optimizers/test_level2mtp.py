@@ -425,6 +425,7 @@ def test_mmtp_mgrad(
 
     # Generate self-consistent `mgrad` targets from the known potential.
     for atoms in images:
+        atoms.set_initial_magnetic_moments(atoms.get_magnetic_moments())
         calc = MTP(mtp_data, engine=engine, mode="train_mgrad")
         atoms.calc = calc
         calc.calculate(atoms)

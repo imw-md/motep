@@ -151,7 +151,7 @@ class MagEngineBase(TimeReversalSymmetryMixin, MagModeBase, EngineBase):
         "BChebyshev": np.int32(0),
         "ChebyshevEven": np.int32(2),
         "BChebyshevEven": np.int32(2),
-        "RBAnyMagn": np.int32(0),  # with time-reversal symmetrization
+        "RBAnyMagn": np.int32(0),
     }
 
     def _mag_basis_type_int(self, basis_type: str) -> np.int32:
@@ -194,7 +194,6 @@ class MagEngineBase(TimeReversalSymmetryMixin, MagModeBase, EngineBase):
         self._jac_valid = False
         self._mgrad_valid = False
 
-        # Validate basis type is supported
         self._mag_basis_type_int(self.mtp_data.magnetic_basis.type)
 
         # moment basis data

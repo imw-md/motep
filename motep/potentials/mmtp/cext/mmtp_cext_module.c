@@ -8,7 +8,8 @@
 /* Map magnetic basis type string to integer selector */
 static int map_mag_basis_type(const char *type_str)
 {
-    if (strcmp(type_str, "BChebyshev") == 0 || strcmp(type_str, "Chebyshev") == 0)
+    if (strcmp(type_str, "BChebyshev") == 0 || strcmp(type_str, "Chebyshev") == 0 ||
+        strcmp(type_str, "RBAnyMagn") == 0)
     {
         return 0;
     }
@@ -16,7 +17,7 @@ static int map_mag_basis_type(const char *type_str)
     {
         return 2;
     }
-    return 0; /* Default to BChebyshev */
+    return 0;
 }
 
 /* Extract a per-species bound array from a Python scalar or 1-D ndarray.

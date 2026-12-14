@@ -14,6 +14,7 @@ from motep.grade.maxvol import MaxVol, MaxVolResult, MaxVolSetting
 from motep.io.mlip.mtp import read_mtp
 from motep.io.utils import get_dummy_species, read_images
 from motep.parallel import DummyMPIComm, world
+from motep.potentials.mmtp.data import MagMTPData
 from motep.potentials.mtp.data import MTPData
 
 from .setting import GradeMode, load_setting_grade
@@ -225,6 +226,8 @@ def grade_from_setting(filename_setting: str, comm: DummyMPIComm) -> None:
 
     mtp_data = read_mtp(mtp_file)
     mtp_data.species = species
+    if isinstance(mtp_data, MagMTPData):
+        mtp_data.time_reversal_average = setting.common.time_reversal_average
 
     if setting.common.engine == "mlippy":
         msg = "`mlippy` engine is not available for `motep grade`"

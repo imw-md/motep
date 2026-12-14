@@ -14,10 +14,9 @@ class TimeReversalSymmetryMixin:
     ``E = 1/2 (E(+m) + E(-m))`` by evaluating the engine at ``+m`` and
     ``-m`` and combining the outputs and basis-data Jacobians, as described in ref. [1]_.
 
-    Mixed into a magnetic engine that provides ``mtp_data``, ``mbd``, ``rbd`` and
-    a single-pass :meth:`_calculate_raw`. The per-pair magnetic basis kernel for
-    these types is the plain Chebyshev (selector 0); that mapping lives with the
-    engine's ``_MAG_BASIS_TYPE_MAP``.
+    Applies when ``mtp_data.time_reversal_average`` is set. Mixed into a magnetic
+    engine that provides ``mtp_data``, ``mbd``, ``rbd`` and a single-pass
+    :meth:`_calculate_raw`.
 
     Refs
     ----
@@ -28,13 +27,9 @@ class TimeReversalSymmetryMixin:
 
     """
 
-    # Magnetic basis types whose site energy is the time-reversal average.
-    _MAG_TRS_SYMMETRIZED_TYPES: ClassVar[frozenset[str]] = frozenset({"RBAnyMagn"})
-
-    # Basis-data arrays combined across the ``+m`` and ``-m`` passes. Each
-    # depends linearly of a single pass; arrays that are first derivatives with
-    # respect to a magnetic moment pick up a relative minus sign (because ``d/dm
-    # E(-m) = -E'(-m)``), all others average with a plus.
+    # Basis-data arrays combined across the ``+m`` and ``-m`` passes. Derivatives
+    # with respect to a magnetic moment take a relative minus sign, since
+    # ``d/dm E(-m) = -E'(-m)``.
     _TRS_MBD_ARRAYS: ClassVar[tuple[str, ...]] = (
         "vatoms",
         "dbdris",
@@ -55,11 +50,6 @@ class TimeReversalSymmetryMixin:
     )
     _TRS_MINUS_MBD: ClassVar[tuple[str, ...]] = ("dbdmis", "dgmdcs", "onsite_dphi")
     _TRS_MINUS_RBD: ClassVar[tuple[str, ...]] = ("dqdmis",)
-
-    @property
-    def _trs_symmetrized(self) -> bool:
-        """Whether the magnetic basis needs energy-level ``+/-m`` symmetrization."""
-        return self.mtp_data.magnetic_basis.type in self._MAG_TRS_SYMMETRIZED_TYPES
 
     def _snapshot_basis_arrays(self) -> tuple[dict, dict]:
         """Copy the populated basis-data arrays out of ``mbd``/``rbd``."""
@@ -115,7 +105,7 @@ class TimeReversalSymmetryMixin:
         jac: bool,
         mgrad: bool,
     ) -> tuple:
-        if not self._trs_symmetrized:
+        if not self.mtp_data.time_reversal_average:
             return self._calculate_raw(atoms, magmoms, jac=jac, mgrad=mgrad)
 
         e_p, f_p, s_p, mg_p = self._calculate_raw(atoms, magmoms, jac=jac, mgrad=mgrad)
