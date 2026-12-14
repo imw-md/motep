@@ -204,6 +204,28 @@ void calc_train(
 
     /* Note: rbd/mbd arrays are normally zeroed before enering this function */
 
+    /* Per-atom workspaces, allocated once: fresh multi-MB callocs per atom cost
+     * page faults and kernel zeroing at high level. */
+    size_t jac_size = (size_t)alpha_moments_count * n_neighbors * 3;
+    size_t cs_size = (size_t)n_basic * species_count * radial_funcs_count * rbs;
+    double *m = (double *)malloc(alpha_moments_count * sizeof(double));
+    double *m_jac = (double *)malloc(jac_size * sizeof(double));
+    double *dedmb = (double *)malloc(alpha_moments_count * sizeof(double));
+    double *moment_jac_cs = (double *)malloc(cs_size * sizeof(double));
+
+    /* Pick the narrower tangent for d(dE/dr)/dc: radial coefficients (n_c) or
+     * neighbour positions (3 * n_neighbors). Measured crossover is near 0.6. */
+    size_t n_c = (size_t)species_count * radial_funcs_count * rbs;
+    int use_ctangent = 5 * n_c < 3 * (size_t)n_neighbors * 3;
+    double *tan = NULL, *adj = NULL, *gbuf = NULL;
+    if (use_ctangent)
+    {
+        tan = (double *)malloc(alpha_moments_count * n_c * sizeof(double));
+        adj = (double *)malloc(alpha_moments_count * n_c * sizeof(double));
+        gbuf = (double *)malloc(n_c * n_neighbors * 3 * sizeof(double));
+    }
+    double *dgdmb = use_ctangent ? NULL : (double *)malloc(jac_size * sizeof(double));
+
     /* ========================================================================
      * Main loop over atoms - compute training mode
      * ======================================================================== */
@@ -276,25 +298,12 @@ void calc_train(
         /* ====================================================================
          * Step 5: Allocate moment arrays and calculate basic moments
          * ==================================================================== */
-        double *m = (double *)calloc(alpha_moments_count, sizeof(double));
-        double *m_jac = (double *)calloc(alpha_moments_count * n_neighbors * 3, sizeof(double));
+        memset(m, 0, alpha_moments_count * sizeof(double));
+        memset(m_jac, 0, jac_size * sizeof(double));
 
         calc_basic_moments(n_neighbors, r_abs, r_unit, radial_funcs, drf_drs,
                            alpha_index_basic, n_basic,
                            m, m_jac);
-
-        /* ====================================================================
-         * Step 5b: Compute jacobians of basic moments w.r.t. radial coefficients
-         * ==================================================================== */
-        double *moment_jac_cs = (double *)calloc(n_basic * species_count * radial_funcs_count * rbs, sizeof(double));
-        double *moment_jac_rc = (double *)calloc(n_basic * species_count * radial_funcs_count * rbs * n_neighbors * 3, sizeof(double));
-
-        calc_basic_moments_jac_radial_coeffs(
-            n_neighbors, r_abs, r_unit, radial_basis, drb_drs,
-            alpha_index_basic, n_basic,
-            species_count, jtype_i,
-            radial_funcs_count, rbs,
-            moment_jac_cs, moment_jac_rc);
 
         /* ====================================================================
          * Step 6: Contract moments through alpha_index_times
@@ -306,63 +315,127 @@ void calc_train(
         contract_moment_jacobians_forward(m, m_jac, alpha_index_times, n_times, n_neighbors);
 
         /* ====================================================================
-         * Step 6a: Compute dedmb and dgdmb (backprop through moment contractions)
+         * Step 6: dedmb and the radial-coeff Jacobians dvdcs/dgdcs/dsdcs,
+         * via either the c-tangent kernel or dedmb/dgdmb + fused kernel.
          * ==================================================================== */
-        double *dedmb = (double *)calloc(alpha_moments_count, sizeof(double));
-        double *dgdmb = (double *)calloc(alpha_moments_count * n_neighbors * 3, sizeof(double));
+        if (use_ctangent)
+        {
+            /* ====================================================================
+             * Step 5b: Jacobian of basic moments w.r.t. radial coefficients.
+             * Only moment_jac_cs is materialized; the large per-neighbor buffer
+             * moment_jac_rc (up to 16 MB/atom) is skipped by passing NULL — the
+             * fused kernel in Step 6c recomputes those derivatives and folds dedmb
+             * in directly, so the 16 MB scratch is never streamed through RAM.
+             * ==================================================================== */
+            memset(moment_jac_cs, 0, cs_size * sizeof(double));
 
-        compute_dedmb_dgdmb(
-            n_neighbors,
-            alpha_index_times,
-            n_times,
-            alpha_moment_mapping,
-            n_alpha_scalar,
-            moment_coeffs,
-            m,
-            m_jac,
-            dedmb,
-            dgdmb);
+            calc_basic_moments_jac_radial_coeffs(
+                n_neighbors, r_abs, r_unit, radial_basis, drb_drs,
+                alpha_index_basic, n_basic,
+                species_count, jtype_i,
+                radial_funcs_count, rbs,
+                moment_jac_cs, NULL);
 
-        /* ====================================================================
-         * Step 6b: Accumulate dvdcs from basic moment jacobians
-         * ==================================================================== */
-        accumulate_mbd_dvdcs(
-            i,
-            itype,
-            n_atoms,
-            n_basic,
-            species_count,
-            radial_funcs_count,
-            rbs,
-            moment_jac_cs,
-            dedmb,
-            mbd->dvdcs);
+            memset(dedmb, 0, alpha_moments_count * sizeof(double));
+            accumulate_dgdcs_dsdcs_ctangent(
+                i, itype, n_atoms, n_neighbors, js_i, rs_i, r_abs, r_unit,
+                radial_basis, drb_drs, alpha_index_basic, n_basic,
+                alpha_index_times, n_times, alpha_moments_count,
+                alpha_moment_mapping, n_alpha_scalar, moment_coeffs,
+                m, m_jac, species_count, jtype_i, radial_funcs_count, rbs,
+                moment_jac_cs, dedmb, tan, adj, gbuf,
+                mbd->dgdcs, mbd->dsdcs);
 
-        /* ====================================================================
-         * Step 6c: Accumulate dgdcs from basic moment jacobians
-         * ==================================================================== */
-        accumulate_mbd_dgdcs_dsdcs(
-            i,
-            itype,
-            n_atoms,
-            n_neighbors,
-            js_i,
-            rs_i,
-            n_basic,
-            species_count,
-            radial_funcs_count,
-            rbs,
-            moment_jac_cs,
-            moment_jac_rc,
-            dedmb,
-            dgdmb,
-            mbd->dgdcs,
-            mbd->dsdcs);
+            /* ====================================================================
+             * Step 6b: Accumulate dvdcs from basic moment jacobians
+             * ==================================================================== */
+            accumulate_mbd_dvdcs(
+                i,
+                itype,
+                n_atoms,
+                n_basic,
+                species_count,
+                radial_funcs_count,
+                rbs,
+                moment_jac_cs,
+                dedmb,
+                mbd->dvdcs);
+        }
+        else
+        {
+            memset(dedmb, 0, alpha_moments_count * sizeof(double));
+            memset(dgdmb, 0, jac_size * sizeof(double));
 
-        free(moment_jac_cs);
-        free(moment_jac_rc);
-        free(dedmb);
-        free(dgdmb);
+            compute_dedmb_dgdmb(
+                n_neighbors,
+                alpha_index_times,
+                n_times,
+                alpha_moment_mapping,
+                n_alpha_scalar,
+                moment_coeffs,
+                m,
+                m_jac,
+                dedmb,
+                dgdmb);
+
+            /* ====================================================================
+             * Step 5b: Jacobian of basic moments w.r.t. radial coefficients.
+             * Only moment_jac_cs is materialized; the large per-neighbor buffer
+             * moment_jac_rc (up to 16 MB/atom) is skipped by passing NULL — the
+             * fused kernel in Step 6c recomputes those derivatives and folds dedmb
+             * in directly, so the 16 MB scratch is never streamed through RAM.
+             * ==================================================================== */
+            memset(moment_jac_cs, 0, cs_size * sizeof(double));
+
+            calc_basic_moments_jac_radial_coeffs(
+                n_neighbors, r_abs, r_unit, radial_basis, drb_drs,
+                alpha_index_basic, n_basic,
+                species_count, jtype_i,
+                radial_funcs_count, rbs,
+                moment_jac_cs, NULL);
+
+            /* ====================================================================
+             * Step 6b: Accumulate dvdcs from basic moment jacobians
+             * ==================================================================== */
+            accumulate_mbd_dvdcs(
+                i,
+                itype,
+                n_atoms,
+                n_basic,
+                species_count,
+                radial_funcs_count,
+                rbs,
+                moment_jac_cs,
+                dedmb,
+                mbd->dvdcs);
+
+            /* ====================================================================
+             * Step 6c: Accumulate dgdcs/dsdcs (fused radial-coeff Jacobian)
+             * ==================================================================== */
+            accumulate_dgdcs_dsdcs_fused(
+                i,
+                itype,
+                n_atoms,
+                n_neighbors,
+                js_i,
+                rs_i,
+                r_abs,
+                r_unit,
+                radial_basis,
+                drb_drs,
+                alpha_index_basic,
+                n_basic,
+                species_count,
+                jtype_i,
+                radial_funcs_count,
+                rbs,
+                moment_jac_cs,
+                dedmb,
+                dgdmb,
+                mbd->dgdcs,
+                mbd->dsdcs);
+        }
+
 
         /* ====================================================================
          * Step 7: Accumulate mapped moments into mbd_vatoms
@@ -417,7 +490,14 @@ void calc_train(
         free(r_unit);
         free(radial_basis);
         free(radial_funcs);
-        free(m_jac);
-        free(m);
     }
+
+    free(m);
+    free(m_jac);
+    free(dedmb);
+    free(dgdmb);
+    free(moment_jac_cs);
+    free(tan);
+    free(adj);
+    free(gbuf);
 }
