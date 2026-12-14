@@ -207,7 +207,7 @@ def test_varpro_matches_lm(level: int, data_path: pathlib.Path) -> None:
     make_optimizer("LM")(loss_lm).optimize(maxiter=50, radial_data_normalization=False)
     end_lm = loss_lm(mtp_lm.parameters)
 
-    # VarPro LM from the same init.
+    # VarPro from the same init.
     loss_vp, mtp_vp = _make_mag_loss(data_path, level, setting)
     mtp_vp.initialize(rng=np.random.default_rng(0))
     optimizer = make_optimizer("VarPro")(loss_vp)
@@ -215,8 +215,8 @@ def test_varpro_matches_lm(level: int, data_path: pathlib.Path) -> None:
     optimizer.optimize(maxiter=50, radial_data_normalization=False)
     end_vp = loss_vp(mtp_vp.parameters)
 
-    # VarPro lowers the loss and stays close to joint LM (it can land marginally
-    # higher: the linear block is solved to truncation, not jointly).
+    # VarPro can end slightly above joint LM, since it solves the linear block by
+    # a truncated pseudo-inverse.
     assert end_vp <= start
     assert end_vp <= end_lm * (1.0 + 1e-2) + 1e-9
 
@@ -234,7 +234,7 @@ def test_gauss_newton_system_multicomponent(
     """The GN system identities hold for a multi-species (3-component) potential."""
     setting = LossSetting(energy_weight=1.0, forces_weight=0.01, stress_weight=0.001)
     loss, mtp_data = _make_multi_loss(data_path, level, setting)
-    assert mtp_data.species_count == 3  # fixture is genuinely multi-component
+    assert mtp_data.species_count == 3
     parameters = mtp_data.parameters
     nprm = mtp_data.number_of_parameters_optimized
 
@@ -273,7 +273,7 @@ def test_varpro_multicomponent_matches_lm(
     make_optimizer("LM")(loss_lm).optimize(maxiter=50)
     end_lm = loss_lm(mtp_lm.parameters)
 
-    # VarPro LM from the same init.
+    # VarPro from the same init.
     loss_vp, mtp_vp = _make_multi_loss(data_path, level, setting)
     make_optimizer("VarPro")(loss_vp).optimize(maxiter=50)
     end_vp = loss_vp(mtp_vp.parameters)
@@ -285,7 +285,7 @@ def test_varpro_multicomponent_matches_lm(
 def test_exact_projection_keeps_linear_block_optimal(
     data_path: pathlib.Path,
 ) -> None:
-    """VarPro scores points with ``g_L ≈ 0`` and their true loss."""
+    """VarPro keeps the linear block at its optimum."""
     setting = LossSetting(energy_weight=1.0, forces_weight=0.01, stress_weight=0.001)
     loss, _ = _make_multi_loss(data_path, 4, setting)
     optimizer = make_optimizer("VarPro")(loss)

@@ -602,10 +602,7 @@ class LossFunctionBase(ABC):
 
         """
         parameters = self.comm.bcast(parameters, root=0)
-        # A Jacobian pass must populate the engine basis data consumed below by
-        # ``jac_energy``/``jac_forces``/...; the efs-only ``__call__`` does not.
-        # ``calc_basis`` runs that pass (the loss engines are train-mode) and
-        # returns the loss at the same parameters.
+        # ``calc_basis`` fills the basis data that ``jac_*`` reads below.
         loss_value = self.calc_basis(parameters, radial=not linear)
 
         ncnf = len(self.images)
@@ -615,8 +612,7 @@ class LossFunctionBase(ABC):
             nprm = self.mtp_data.number_of_parameters_optimized
         hess_cnf = np.zeros((nprm, nprm))
         grad_cnf = np.zeros(nprm)
-        # Some BLAS backends raise spurious float warnings from ``matmul`` even
-        # for finite operands; the accumulated arrays are validated by tests.
+        # Some BLAS backends raise spurious float warnings from ``matmul``.
         with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
             for i in range(self.comm.rank, ncnf, self.comm.size):
                 for coeff, jac, residual in self._residual_blocks(i, radial=not linear):
