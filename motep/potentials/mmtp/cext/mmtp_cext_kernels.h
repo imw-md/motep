@@ -84,7 +84,7 @@ static inline void calc_radial_and_mag_basis(
 
             if (mag_basis_type == 0)
             {
-                /* --- BChebyshev: all mbs² pairs, no TRS filtering --- */
+                /* --- BChebyshev: all mbs² pairs --- */
                 for (int imb1 = 0; imb1 < mbs; imb1++)
                 {
                     double bm1 = tmp_mb1_vals[imb1];
@@ -738,8 +738,8 @@ static inline void calc_mag_basic_moments_jac_radial_coeffs(
  * Helper: BChebyshevEven onsite basis for a single magnetic moment.
  *
  * Evaluates T_0, T_2, T_4, ..., T_{2*(obs-1)} at mi and fills
- * phi[obs] and dphi[obs].  With obs=1 this reduces to phi={1}, dphi={0},
- * recovering the legacy scalar energy-offset exactly.
+ * phi[obs] and dphi[obs]. With obs=1 this is phi={1}, dphi={0}, a scalar
+ * species_coeffs.
  * ========================================================================== */
 static inline void calc_onsite_basis(
     double mi, int obs,

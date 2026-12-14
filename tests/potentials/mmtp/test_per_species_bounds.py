@@ -19,10 +19,6 @@ from motep.potentials.mmtp.data import MagMTPData, SymmetricBasisData
 from motep.potentials.mmtp.numba.engine import NumbaMagMTPEngine
 from motep.potentials.mtp.data import BasisData
 
-# ---------------------------------------------------------------------------
-# BasisData per-species tests
-# ---------------------------------------------------------------------------
-
 
 class TestBasisDataPerSpecies:
     """Tests for BasisData with per-species array min/max."""
@@ -70,11 +66,6 @@ class TestBasisDataPerSpecies:
         )
 
 
-# ---------------------------------------------------------------------------
-# MagMTPData with per-species bounds
-# ---------------------------------------------------------------------------
-
-
 class TestMagMTPDataPerSpecies:
     """Tests for MagMTPData construction with per-species array bounds."""
 
@@ -118,11 +109,6 @@ class TestMagMTPDataPerSpecies:
         rng = np.random.default_rng(42)
         data.initialize(rng)
         assert data.radial_coeffs is not None
-
-
-# ---------------------------------------------------------------------------
-# I/O roundtrip
-# ---------------------------------------------------------------------------
 
 
 class TestIOPerSpeciesBounds:
@@ -203,11 +189,6 @@ class TestIOPerSpeciesBounds:
         assert "{" in content.split("magnetic_basis_type")[1].split("size")[0]
 
 
-# ---------------------------------------------------------------------------
-# Engine equivalence: scalar vs uniform per-species arrays
-# ---------------------------------------------------------------------------
-
-
 def _run(engine, atoms, mode: str) -> dict:
     if mode == "run":
         return engine.efs(atoms)
@@ -242,7 +223,6 @@ def test_scalar_vs_uniform_array_equivalence(
     if not mtp_path.exists():
         pytest.skip(f"Data file {mtp_path} not found")
 
-    # --- scalar bounds ---
     mtp_data_scalar = read_mmtp(mtp_path)
     try:
         engine_scalar = engine_class(mtp_data_scalar, mode=mode)
@@ -256,7 +236,6 @@ def test_scalar_vs_uniform_array_equivalence(
 
     result_scalar = _run(engine_scalar, atoms, mode)
 
-    # --- uniform per-species arrays ---
     mtp_data_array = copy.deepcopy(mtp_data_scalar)
     sc = mtp_data_array.species_count
 
@@ -270,7 +249,6 @@ def test_scalar_vs_uniform_array_equivalence(
     engine_array = engine_class(mtp_data_array, mode=mode)
     result_array = _run(engine_array, atoms, mode)
 
-    # Results must be identical
     np.testing.assert_allclose(
         result_array["energy"],
         result_scalar["energy"],
@@ -304,11 +282,6 @@ def test_scalar_vs_uniform_array_equivalence(
             atol=1e-14,
             err_msg=f"Mgrad differs for {engine_class.__name__} level={level} mode={mode}",
         )
-
-
-# ---------------------------------------------------------------------------
-# Multi-species run with per-species array bounds from fitting data
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -383,11 +356,6 @@ def test_bounds_of_wrong_length_are_rejected(
     atoms.set_initial_magnetic_moments(np.zeros(len(atoms)))
     with pytest.raises(ValueError):  # noqa: PT011
         engine_class(mtp_data, mode="run").efs(atoms)
-
-
-# ---------------------------------------------------------------------------
-# relax_magnetic_moments with per-species array bounds
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(

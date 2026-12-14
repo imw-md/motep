@@ -3,7 +3,7 @@
 Two magnetic basis modes are supported, selected at runtime via the
 ``mag_basis_type`` integer parameter (derived from ``MagMTPData.magnetic_basis.type``):
 
-    0  BChebyshev / Chebyshev  — all mbs² pairs, no TRS filtering (original)
+    0  BChebyshev / Chebyshev  — all mbs² pairs
     2  BChebyshevEven           — same-parity-packed: even total-order pairs only
 """
 
@@ -62,7 +62,7 @@ def calc_radial_and_mag_basis(
     """Calculate combined radial+magnetic basis values and their derivatives.
 
     The active mode is selected by ``mag_basis_type``:
-      0  BChebyshev / Chebyshev  — all mbs² pairs, no TRS filtering
+      0  BChebyshev / Chebyshev  — all mbs² pairs
       2  BChebyshevEven           — same-parity-packed (even total-order pairs)
     """
     rbs = radial_basis_size
@@ -81,7 +81,7 @@ def calc_radial_and_mag_basis(
             br, dr = chebyshev(r_abs[j], rbs, min_dist, max_dist)
 
             if mag_basis_type == 0:
-                # --- BChebyshev: all mbs² pairs, no TRS filtering ---
+                # --- BChebyshev: all mbs² pairs ---
                 bm1, dm1 = chebyshev(mi, mbs, min_mag[itype], max_mag[itype])
                 bm2, dm2 = chebyshev(ms[j], mbs, min_mag[jtypes[j]], max_mag[jtypes[j]])
                 for irb in range(rbs):
@@ -140,8 +140,8 @@ def calc_onsite_basis(
     """Even Chebyshev on-site basis for a single magnetic moment.
 
     Evaluates T_0, T_2, ..., T_{2*(obs-1)} at m_i and returns
-    ``(phi[obs], dphi[obs])``.  With obs=1 this reduces to phi=[1],
-    dphi=[0], recovering the legacy scalar energy offset exactly.
+    ``(phi[obs], dphi[obs])``. With obs=1 this is phi=[1], dphi=[0], a scalar
+    ``species_coeffs``.
     """
     obs = onsite_basis_size
     phi = np.empty(obs)
