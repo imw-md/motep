@@ -126,7 +126,8 @@ class MTPData:
             spc = self.species_count
             rfc = self.radial_funcs_count
             rbs = self.radial_basis.size
-            self.radial_coeffs = rng.uniform(-0.1, +0.1, (spc, spc, rfc, rbs))
+            bound = np.sqrt(3.0 / rbs)  # mean ‖c‖² ≈ 1
+            self.radial_coeffs = rng.uniform(-bound, +bound, (spc, spc, rfc, rbs))
 
     def basis_state(self) -> tuple:
         """Snapshot of every input that determines the computed energy/forces.
