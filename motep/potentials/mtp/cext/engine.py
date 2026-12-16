@@ -23,12 +23,20 @@ class CExtMTPEngine(EngineBase):
     but uses compiled C code for better performance in some scenarios.
     """
 
+    linear_jac = True
+
     def __init__(self, *args: tuple, **kwargs: dict) -> None:
         """Initialize the engine."""
         super().__init__(*args, **kwargs)
 
-    def _calculate(self, atoms: Atoms, *, jac: bool) -> tuple[np.ndarray, ...]:
-        return self._calc_train(atoms) if jac else self._calc_run(atoms)
+    def _calculate(
+        self,
+        atoms: Atoms,
+        *,
+        jac: bool,
+        radial: bool = True,
+    ) -> tuple[np.ndarray, ...]:
+        return self._calc_train(atoms, radial=radial) if jac else self._calc_run(atoms)
 
     def _calc_run(self, atoms: Atoms) -> tuple[np.ndarray, ...]:
         """Calculate energies, forces, and stress for run mode.
@@ -63,8 +71,12 @@ class CExtMTPEngine(EngineBase):
 
         return energies, forces, stress
 
-    def _calc_train(self, atoms: Atoms) -> tuple[np.ndarray, ...]:
+    def _calc_train(
+        self, atoms: Atoms, *, radial: bool = True
+    ) -> tuple[np.ndarray, ...]:
         """Calculate energies, forces, and stress for training mode.
+
+        ``radial=False`` skips ``rbd`` and the radial-coefficient Jacobians.
 
         Returns
         -------
@@ -79,8 +91,9 @@ class CExtMTPEngine(EngineBase):
         itypes = get_types(atoms, mtp_data.species)
         jtypes = itypes[js]
 
-        self.rbd.clean()
-        self.mbd.clean()
+        if radial:
+            self.rbd.clean()
+        self.mbd.clean(radial=radial)
 
         energies = _mtp_cext.calc_train(
             js,
@@ -90,6 +103,7 @@ class CExtMTPEngine(EngineBase):
             mtp_data,
             self.rbd,  # output
             self.mbd,  # output
+            radial=radial,
         )
 
         moment_coeffs = mtp_data.moment_coeffs

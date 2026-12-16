@@ -217,11 +217,12 @@ static PyObject *py_calc_train(PyObject *self, PyObject *args, PyObject *kwargs)
     PyArrayObject *js_arr, *rs_arr, *itypes_arr, *jtypes_arr;
     PyObject *mtp_data_obj;
     PyObject *rbd_obj, *mbd_obj;
+    int radial = 1;
 
-    static char *kwlist[] = {"js", "rs", "itypes", "jtypes", "mtp_data", "rbd", "mbd", NULL};
+    static char *kwlist[] = {"js", "rs", "itypes", "jtypes", "mtp_data", "rbd", "mbd", "radial", NULL};
 
     if (!PyArg_ParseTupleAndKeywords(
-            args, kwargs, "O!O!O!O!OOO",
+            args, kwargs, "O!O!O!O!OOO|p",
             kwlist,
             &PyArray_Type, &js_arr,
             &PyArray_Type, &rs_arr,
@@ -229,7 +230,8 @@ static PyObject *py_calc_train(PyObject *self, PyObject *args, PyObject *kwargs)
             &PyArray_Type, &jtypes_arr,
             &mtp_data_obj,
             &rbd_obj,
-            &mbd_obj))
+            &mbd_obj,
+            &radial))
         return NULL;
 
     /* All owned references, NULL-initialized for safe Py_XDECREF in cleanup */
@@ -386,7 +388,8 @@ static PyObject *py_calc_train(PyObject *self, PyObject *args, PyObject *kwargs)
         (double *)PyArray_DATA(moment_coeffs_arr),
         (double *)PyArray_DATA(energies_arr),
         &rbd,
-        &mbd);
+        &mbd,
+        radial);
 
     result = (PyObject *)energies_arr;
     energies_arr = NULL;
@@ -425,8 +428,9 @@ static PyMethodDef MtpCextMethods[] = {
      "Returns (energies, gradient)"},
     {"calc_train", (PyCFunction)py_calc_train, METH_VARARGS | METH_KEYWORDS,
      "Calculate training mode with parameter derivatives.\n"
-     "calc_train(js, rs, itypes, jtypes, mtp_data, rbd, mbd)\n"
-     "Writes results directly into preallocated rbd/mbd arrays.\n"
+     "calc_train(js, rs, itypes, jtypes, mtp_data, rbd, mbd, radial=True)\n"
+     "Writes results directly into preallocated rbd/mbd arrays; radial=False\n"
+     "skips rbd and the radial-coefficient Jacobians.\n"
      "Returns energies array"},
     {"calc_forces_from_gradient", py_calc_forces_from_gradient, METH_VARARGS,
      "Calculate forces from gradients.\n"

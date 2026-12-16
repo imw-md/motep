@@ -93,7 +93,9 @@ void calc_train(
     double *energies,
     /* Preallocated data structures for basis values and derivatives */
     RadialBasisData *rbd,
-    MomentBasisData *mbd);
+    MomentBasisData *mbd,
+    /* 0: skip rbd and the radial-coeff Jacobians dvdcs/dgdcs/dsdcs */
+    int radial);
 
 /* Calculate forces from gradients */
 void calc_forces_from_gradient(

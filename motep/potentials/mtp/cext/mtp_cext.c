@@ -198,7 +198,8 @@ void calc_train(
     double *energies,
     /* Preallocated data structures for basis values and derivatives */
     RadialBasisData *rbd,
-    MomentBasisData *mbd)
+    MomentBasisData *mbd,
+    int radial)
 {
     int rbs = radial_basis_size;
 
@@ -211,12 +212,12 @@ void calc_train(
     double *m = (double *)malloc(alpha_moments_count * sizeof(double));
     double *m_jac = (double *)malloc(jac_size * sizeof(double));
     double *dedmb = (double *)malloc(alpha_moments_count * sizeof(double));
-    double *moment_jac_cs = (double *)malloc(cs_size * sizeof(double));
+    double *moment_jac_cs = radial ? (double *)malloc(cs_size * sizeof(double)) : NULL;
 
     /* Pick the narrower tangent for d(dE/dr)/dc: radial coefficients (n_c) or
      * neighbour positions (3 * n_neighbors). Measured crossover is near 0.6. */
     size_t n_c = (size_t)species_count * radial_funcs_count * rbs;
-    int use_ctangent = 5 * n_c < 3 * (size_t)n_neighbors * 3;
+    int use_ctangent = radial && 5 * n_c < 3 * (size_t)n_neighbors * 3;
     double *tan = NULL, *adj = NULL, *gbuf = NULL;
     if (use_ctangent)
     {
@@ -224,7 +225,7 @@ void calc_train(
         adj = (double *)malloc(alpha_moments_count * n_c * sizeof(double));
         gbuf = (double *)malloc(n_c * n_neighbors * 3 * sizeof(double));
     }
-    double *dgdmb = use_ctangent ? NULL : (double *)malloc(jac_size * sizeof(double));
+    double *dgdmb = (!radial || use_ctangent) ? NULL : (double *)malloc(jac_size * sizeof(double));
 
     /* ========================================================================
      * Main loop over atoms - compute training mode
@@ -272,12 +273,13 @@ void calc_train(
          * Step 3: Store radial basis values and derivatives
          * ==================================================================== */
         const int *js_i = js + i * n_neighbors;
-        store_radial_basis_train(
-            i, itype, n_atoms, n_neighbors, species_count, rbs,
-            jtype_i, js_i,
-            r_abs, r_unit, rs_i,
-            radial_basis, drb_drs,
-            rbd->values, rbd->dqdris, rbd->dqdeps);
+        if (radial)
+            store_radial_basis_train(
+                i, itype, n_atoms, n_neighbors, species_count, rbs,
+                jtype_i, js_i,
+                r_abs, r_unit, rs_i,
+                radial_basis, drb_drs,
+                rbd->values, rbd->dqdris, rbd->dqdeps);
 
         /* ====================================================================
          * Step 4: Sum radial basis functions with coefficients
@@ -361,7 +363,7 @@ void calc_train(
                 dedmb,
                 mbd->dvdcs);
         }
-        else
+        else if (radial)
         {
             memset(dedmb, 0, alpha_moments_count * sizeof(double));
             memset(dgdmb, 0, jac_size * sizeof(double));
