@@ -15,7 +15,7 @@ from motep.potentials.mtp.base import (
 )
 from motep.potentials.mtp.data import get_types
 
-from .data import MagMTPData
+from .data import MAG_BASIS_TYPE_MAP, MagMTPData
 from .symmetrization import TimeReversalSymmetryMixin
 
 
@@ -146,19 +146,11 @@ class MagRadialBasisData(MagModeBase, RadialBasisData):
 class MagEngineBase(TimeReversalSymmetryMixin, MagModeBase, EngineBase):
     """Engine to compute an MTP."""
 
-    _MAG_BASIS_TYPE_MAP: ClassVar[dict[str, np.int32]] = {
-        "Chebyshev": np.int32(0),
-        "BChebyshev": np.int32(0),
-        "ChebyshevEven": np.int32(2),
-        "BChebyshevEven": np.int32(2),
-        "RBAnyMagn": np.int32(0),
-    }
-
     def _mag_basis_type_int(self, basis_type: str) -> np.int32:
         """Return the integer selector for the given magnetic basis type."""
-        if basis_type not in self._MAG_BASIS_TYPE_MAP:
+        if basis_type not in MAG_BASIS_TYPE_MAP:
             raise NotImplementedError(basis_type)
-        return self._MAG_BASIS_TYPE_MAP[basis_type]
+        return np.int32(MAG_BASIS_TYPE_MAP[basis_type])
 
     def __init__(
         self,
