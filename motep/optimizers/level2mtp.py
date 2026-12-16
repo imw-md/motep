@@ -67,16 +67,18 @@ class Level2MTPOptimizer(LLSOptimizerBase):
     def _update_parameters(self, coeffs: np.ndarray) -> np.ndarray:
         mtp_data = self.loss.mtp_data
         species_count = mtp_data.species_count
-        nrb = mtp_data.radial_coeffs.shape[3]
-        size = species_count * species_count * nrb
-        shape = species_count, species_count, nrb
+        rc_trailing = mtp_data.radial_coeffs.shape[3:]
+        nrb = int(np.prod(rc_trailing))
+        rc_size = species_count * species_count * nrb
+        rc_shape = (species_count, species_count, *rc_trailing)
+        sc_shape = mtp_data.species_coeffs.shape
 
         mtp_data.scaling = 1.0
         mtp_data.moment_coeffs[...] = 0.0
         mtp_data.moment_coeffs[000] = 1.0
-        mtp_data.radial_coeffs[:, :, 0, :] = coeffs[:size].reshape(shape)[:, :, :]
+        mtp_data.radial_coeffs[:, :, 0] = coeffs[:rc_size].reshape(rc_shape)
         if "species_coeffs" in self.optimized:
-            mtp_data.species_coeffs = coeffs[size:]
+            mtp_data.species_coeffs = coeffs[rc_size:].reshape(sc_shape)
 
         return mtp_data.parameters
 
@@ -112,7 +114,7 @@ class Level2MTPOptimizer(LLSOptimizerBase):
         mtp_data = loss.mtp_data
         images = loss.images
         species_count = mtp_data.species_count
-        nrb = mtp_data.radial_coeffs.shape[3]
+        nrb = int(np.prod(mtp_data.radial_coeffs.shape[3:]))
         size = species_count * species_count * nrb
         matrix = np.stack([atoms.calc.engine.get_rbd().values for atoms in images])
         if self.loss.setting.energy_per_atom:
@@ -124,7 +126,7 @@ class Level2MTPOptimizer(LLSOptimizerBase):
 
     def _calc_matrix_forces(self) -> np.ndarray:
         species_count = self.loss.mtp_data.species_count
-        nrb = self.loss.mtp_data.radial_coeffs.shape[3]
+        nrb = int(np.prod(self.loss.mtp_data.radial_coeffs.shape[3:]))
         size = species_count * species_count * nrb
 
         if not self.loss.loss_forces.idcs_frc.size:
@@ -159,7 +161,7 @@ class Level2MTPOptimizer(LLSOptimizerBase):
         idcs = self.loss.loss_stress.idcs_str
 
         species_count = self.loss.mtp_data.species_count
-        nrb = self.loss.mtp_data.radial_coeffs.shape[3]
+        nrb = int(np.prod(self.loss.mtp_data.radial_coeffs.shape[3:]))
         size = species_count * species_count * nrb
 
         matrix = np.array(
@@ -180,7 +182,7 @@ class Level2MTPOptimizer(LLSOptimizerBase):
 
     def _calc_matrix_mgrad(self) -> np.ndarray:
         species_count = self.loss.mtp_data.species_count
-        nrb = self.loss.mtp_data.radial_coeffs.shape[3]
+        nrb = int(np.prod(self.loss.mtp_data.radial_coeffs.shape[3:]))
         size = species_count * species_count * nrb
 
         if not self.loss.loss_mgrad.idcs_mgd.size:

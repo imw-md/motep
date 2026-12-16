@@ -37,6 +37,7 @@ class CommonSetting(DataclassFromAny):
     seed: int | None = None
     engine: str = "cext"
     relax_magmoms: bool | None = None
+    time_reversal_average: bool = True
 
 
 @dataclass

@@ -197,9 +197,11 @@ def test_stress_weight_scaling() -> None:
 
 
 @pytest.mark.parametrize("level", [2, 4, 6, 8, 10])
+@pytest.mark.parametrize("use_onsite", [False, True])
 def test_jac_mag_smoke(
     *,
     level: int,
+    use_onsite: bool,
     data_path: pathlib.Path,
 ) -> None:
     """Smoke-test that LossFunction.jac runs without error for magnetic potentials.
@@ -208,7 +210,8 @@ def test_jac_mag_smoke(
     tests/potentials/mmtp/test_jacobian.py.
     """
     path = data_path / "original/mag"
-    mtp_path = path / f"{level:02d}.mmtp"
+    suffix = "_onsite" if use_onsite else ""
+    mtp_path = path / f"{level:02d}{suffix}.mmtp"
     if not mtp_path.exists():
         pytest.skip()
     mtp_data = read_mmtp(mtp_path)
@@ -228,7 +231,6 @@ def test_jac_mag_smoke(
         mtp_data=mtp_data,
         setting=setting,
         comm=world,
-        engine="cext",
     )
     loss(mtp_data.parameters)
     jac = loss.jac(mtp_data.parameters)

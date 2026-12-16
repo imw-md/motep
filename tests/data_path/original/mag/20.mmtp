@@ -5,12 +5,13 @@ scaling = 1.000000000000000e+00
 species_count = 1
 potential_tag = 
 radial_basis_type = RBChebyshev
-	min_mag = -3.5
-	max_mag = 3.5
-	mag_basis_size = 2
 	min_dist = 2.000000000000000e+00
 	max_dist = 5.500000000000000e+00
 	radial_basis_size = 8
+magnetic_basis_type = BChebyshev
+	min_mag = -3.5
+	max_mag = 3.5
+	mag_basis_size = 2
 	radial_funcs_count = 5
 	radial_coeffs
 		0-0

@@ -15,6 +15,7 @@ from motep.loss import ErrorPrinter, LossFunction, LossFunctionBase, LossSetting
 from motep.optimizers import make_optimizer
 from motep.parallel import DummyMPIComm, world
 from motep.potentials.mmtp.base import _ensure_collinear_magmoms
+from motep.potentials.mmtp.data import MagMTPData
 from motep.potentials.mtp.data import MTPData
 from motep.utils import measure_time
 
@@ -201,6 +202,8 @@ def train_from_setting(filename_setting: str, comm: DummyMPIComm) -> None:
 
     mtp_data = read_mtp(untrained_mtp)
     mtp_data.species = species
+    if isinstance(mtp_data, MagMTPData):
+        mtp_data.time_reversal_average = setting.common.time_reversal_average
 
     trainer = Trainer(
         mtp_data,

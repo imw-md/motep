@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from ase import Atoms
 
+from motep.calculator import MTP
 from motep.io.mlip.cfg import read_cfg
 from motep.io.mlip.mtp import read_mmtp, read_mtp
 from motep.loss import ErrorPrinter, LossFunction, LossSetting
@@ -379,6 +380,125 @@ def test_mmtp(
     f_2 = loss(mtp_data.parameters)
 
     assert f_2 <= f_1
+
+
+@pytest.mark.parametrize("engine", ["cext", "numba"])
+@pytest.mark.parametrize("level", [4, 6, 8, 10])
+@pytest.mark.parametrize(
+    "optimized",
+    [["moment_coeffs"], ["moment_coeffs", "species_coeffs"]],
+)
+def test_mmtp_mgrad(
+    engine: str,
+    level: int,
+    optimized: list[str],
+    data_path: pathlib.Path,
+) -> None:
+    """`LLSOptimizer` fits ``mgrad`` targets made by the potential itself exactly."""
+    path = data_path / "original/mag"
+    mtp_path = path / f"{level:02d}.mmtp"
+
+    mtp_data = read_mmtp(mtp_path)
+    images = read_cfg(path / "mag.cfg", index=":")
+
+    rng = np.random.default_rng(42)
+    mtp_data.optimized = ["moment_coeffs", "species_coeffs"]
+    mtp_data.initialize(rng=rng)
+
+    for atoms in images:
+        atoms.set_initial_magnetic_moments(atoms.get_magnetic_moments())
+        atoms.calc = MTP(mtp_data, engine=engine, mode="train_mgrad")
+        atoms.calc.calculate(atoms)
+
+    setting = LossSetting(
+        energy_weight=0.0,
+        forces_weight=0.0,
+        stress_weight=0.0,
+        mgrad_weight=1.0,
+    )
+
+    mtp_data.optimized = optimized
+    loss = LossFunction(
+        images,
+        mtp_data=mtp_data,
+        setting=setting,
+        comm=world,
+        engine=engine,
+    )
+
+    mtp_data.moment_coeffs[...] = rng.standard_normal(mtp_data.moment_coeffs.shape)
+    if "species_coeffs" in optimized:
+        mtp_data.species_coeffs[...] = rng.standard_normal(
+            mtp_data.species_coeffs.shape,
+        )
+
+    f_1 = loss(mtp_data.parameters)
+
+    optimizer = LLSOptimizer(loss, optimized=optimized, minimized=["mgrad"])
+    optimizer.optimize()
+
+    f_2 = loss(mtp_data.parameters)
+
+    assert f_2 < f_1
+    assert f_2 < 1e-10, f"mgrad loss not minimized: {f_1:.3e} -> {f_2:.3e}"
+
+
+def test_calc_coeffs_bounded_branch() -> None:
+    """`_calc_coeffs` clips a variable at a finite lower bound, else solves freely."""
+    matrix = np.eye(3)
+    vector = np.array([1.0, -2.0, 3.0])
+
+    coeffs_free = LLSOptimizer._calc_coeffs(None, matrix, vector)
+    assert coeffs_free[1] < 0.0
+
+    lower = np.array([-np.inf, 0.0, -np.inf])
+    upper = np.full(3, np.inf)
+    coeffs_bounded = LLSOptimizer._calc_coeffs(
+        None, matrix, vector, bounds=(lower, upper)
+    )
+    assert coeffs_bounded[1] >= 0.0
+    np.testing.assert_allclose(coeffs_bounded[[0, 2]], vector[[0, 2]])
+
+
+@pytest.mark.parametrize("level", [2, 4, 6])
+def test_mmtp_onsite_confinement(level: int, data_path: pathlib.Path) -> None:
+    """LLS keeps the highest-order onsite coefficient non-negative per species."""
+    path = data_path / "original/mag"
+    mtp_path = path / f"{level:02d}_onsite.mmtp"
+
+    mtp_data = read_mmtp(mtp_path)
+    assert mtp_data.onsite_basis.size > 1
+    images = read_cfg(path / "mag.cfg", index=":")
+
+    setting = LossSetting(
+        energy_weight=1.0,
+        forces_weight=0.01,
+        stress_weight=0.001,
+    )
+
+    rng = np.random.default_rng(42)
+    optimized = ["moment_coeffs", "species_coeffs"]
+    mtp_data.optimized = optimized
+    mtp_data.initialize(rng=rng)
+
+    loss = LossFunction(
+        images,
+        mtp_data=mtp_data,
+        setting=setting,
+        comm=world,
+        engine="cext",
+    )
+
+    f_1 = loss(np.array(mtp_data.parameters, copy=True))
+
+    minimized = ["energy", "forces", "stress"]
+    optimizer = LLSOptimizer(loss, optimized=optimized, minimized=minimized)
+    optimizer.optimize()
+
+    f_2 = loss(mtp_data.parameters)
+
+    assert f_2 <= f_1
+    assert (mtp_data.species_coeffs[:, -1] >= 0.0).all()
 
 
 @pytest.mark.parametrize("level", [4, 6, 8, 10])  # skip level 2 since trivial

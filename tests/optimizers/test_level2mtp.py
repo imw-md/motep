@@ -7,8 +7,9 @@ import numpy as np
 import pytest
 from ase import Atoms
 
+from motep.calculator import MTP
 from motep.io.mlip.cfg import read_cfg
-from motep.io.mlip.mtp import read_mtp
+from motep.io.mlip.mtp import read_mmtp, read_mtp
 from motep.loss import ErrorPrinter, LossFunction, LossSetting
 from motep.optimizers.ideal import NoInteractionOptimizer
 from motep.optimizers.level2mtp import Level2MTPOptimizer
@@ -375,3 +376,74 @@ def test_species_coeffs(
 
     # Check loss functions
     assert f0 > f1
+
+
+@pytest.mark.parametrize("engine", ["cext", "numba"])
+@pytest.mark.parametrize("level", [4, 6, 8, 10])
+@pytest.mark.parametrize(
+    "optimized",
+    [["radial_coeffs"], ["radial_coeffs", "species_coeffs"]],
+)
+def test_mmtp_mgrad(
+    engine: str,
+    level: int,
+    optimized: list[str],
+    data_path: pathlib.Path,
+) -> None:
+    """`Level2MTPOptimizer` fits ``mgrad`` targets made by the potential itself exactly.
+
+    The potential has an onsite basis, whose part of ``mgrad`` must enter the fit.
+    """
+    path = data_path / "original/mag"
+    mtp_path = path / f"{level:02d}_onsite.mmtp"
+
+    mtp_data = read_mmtp(mtp_path)
+    images = read_cfg(path / "mag.cfg", index=":")
+
+    rng = np.random.default_rng(42)
+    mtp_data.optimized = ["moment_coeffs", "species_coeffs", "radial_coeffs"]
+    mtp_data.initialize(rng=rng)
+
+    # Level-2 form of `moment_coeffs`, so an exact `Level2MTP` fit exists.
+    mtp_data.scaling = 1.0
+    mtp_data.moment_coeffs[...] = 0.0
+    mtp_data.moment_coeffs[0] = 1.0
+
+    for atoms in images:
+        atoms.set_initial_magnetic_moments(atoms.get_magnetic_moments())
+        atoms.calc = MTP(mtp_data, engine=engine, mode="train_mgrad")
+        atoms.calc.calculate(atoms)
+
+    setting = LossSetting(
+        energy_weight=0.0,
+        forces_weight=0.0,
+        stress_weight=0.0,
+        mgrad_weight=1.0,
+    )
+
+    mtp_data.optimized = optimized
+    loss = LossFunction(
+        images,
+        mtp_data=mtp_data,
+        setting=setting,
+        comm=world,
+        engine=engine,
+    )
+
+    mtp_data.radial_coeffs[:, :, 0] = rng.standard_normal(
+        mtp_data.radial_coeffs[:, :, 0].shape,
+    )
+    if "species_coeffs" in optimized:
+        mtp_data.species_coeffs[...] = rng.standard_normal(
+            mtp_data.species_coeffs.shape,
+        )
+
+    f_1 = loss(mtp_data.parameters)
+
+    optimizer = Level2MTPOptimizer(loss, optimized=optimized, minimized=["mgrad"])
+    optimizer.optimize()
+
+    f_2 = loss(mtp_data.parameters)
+
+    assert f_2 < f_1
+    assert f_2 < 1e-8, f"mgrad loss not minimized: {f_1:.3e} -> {f_2:.3e}"

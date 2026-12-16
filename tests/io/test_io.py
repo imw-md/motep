@@ -3,6 +3,8 @@
 import pathlib
 
 import numpy as np
+from ase import Atoms
+from ase.calculators.singlepoint import SinglePointCalculator
 
 import motep.io
 from motep.io.mlip.cfg import read_cfg, write_cfg
@@ -52,6 +54,57 @@ def test_read_ase_file(data_path: pathlib.Path, tmp_path: pathlib.Path) -> None:
     fd = tmp_path / "test.xyz"
     atoms.write(fd)
     assert motep.io.read(fd)
+
+
+def test_roundtrip_magmoms(data_path: pathlib.Path, tmp_path: pathlib.Path) -> None:
+    """`write_cfg` round-trips the per-atom magnetic moments."""
+    path = data_path / "original/mag/mag.cfg"
+    atoms_ref = read_cfg(path)
+    assert "magmoms" in atoms_ref.calc.results
+
+    fd = tmp_path / "test.cfg"
+    write_cfg(fd, atoms_ref)
+    atoms = read_cfg(fd)
+
+    np.testing.assert_allclose(
+        atoms.calc.results["magmoms"],
+        atoms_ref.calc.results["magmoms"],
+    )
+
+
+def test_mgrad_sign_roundtrip(tmp_path: pathlib.Path) -> None:
+    """``en_der_m*`` is ``-dE/dm``, so ``mgrad`` is read and written with a flip."""
+    en_der_mx = [0.25, -0.5, 1.0]
+    lines = [
+        "BEGIN_CFG",
+        " Size",
+        f"    {len(en_der_mx)}",
+        " AtomData:  id type  cartes_x cartes_y cartes_z  en_der_mx en_der_my en_der_mz",
+        *(
+            f"  {i}  0  0.0 0.0 {float(i)}  {value} 0.0 0.0"
+            for i, value in enumerate(en_der_mx, start=1)
+        ),
+        "END_CFG",
+    ]
+    src = tmp_path / "mgrad.cfg"
+    src.write_text("\n".join(lines) + "\n")
+    atoms = read_cfg(src)
+    np.testing.assert_allclose(atoms.calc.results["mgrad"], -np.array(en_der_mx))
+
+    write_cfg(tmp_path / "out.cfg", atoms)
+    back = read_cfg(tmp_path / "out.cfg")
+    np.testing.assert_allclose(back.calc.results["mgrad"], -np.array(en_der_mx))
+
+
+def test_write_fixed_moments_with_mgrad(tmp_path: pathlib.Path) -> None:
+    """Fixed moments, kept only as initial moments, are written with ``mgrad``."""
+    atoms = Atoms("Fe3", positions=[[0, 0, 0], [2, 0, 0], [4, 0, 0]])
+    atoms.set_initial_magnetic_moments([1.0, -2.0, 2.5])
+    atoms.calc = SinglePointCalculator(atoms, energy=0.0)
+    atoms.calc.results["mgrad"] = np.ones(3)
+    write_cfg(tmp_path / "fixed.cfg", atoms)
+    back = read_cfg(tmp_path / "fixed.cfg")
+    np.testing.assert_allclose(back.calc.results["magmoms"], [1.0, -2.0, 2.5])
 
 
 def test_roundtrip(data_path: pathlib.Path, tmp_path: pathlib.Path) -> None:
