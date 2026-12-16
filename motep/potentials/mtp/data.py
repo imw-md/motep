@@ -166,19 +166,39 @@ class MTPData:
         self._species = np.array(species, dtype=np.int32)
         self.species_count = self._species.size
 
+    def effective_species(self) -> npt.NDArray[np.int32]:
+        """:attr:`species`, or ``0 .. species_count - 1`` if none are set."""
+        if self._species.size == 0:
+            return np.arange(self.species_count, dtype=np.int32)
+        return self._species
+
+    def _block_shapes(self) -> dict[str, tuple[int, ...]]:
+        """Shapes of all parameter blocks, in :attr:`parameters` order."""
+        spc = self.species_count
+        rfc = self.radial_funcs_count
+        return {
+            "scaling": (),
+            "moment_coeffs": (self.alpha_scalar_moments,),
+            "species_coeffs": (spc,),
+            "radial_coeffs": (spc, spc, rfc, self.radial_basis.size),
+        }
+
+    def parameter_slices(self) -> dict[str, slice]:
+        """Slices of the optimized blocks in :attr:`parameters`, in order."""
+        slices = {}
+        n = 0
+        for name, shape in self._block_shapes().items():
+            if name in self.optimized:
+                size = int(np.prod(shape, dtype=int))
+                slices[name] = slice(n, n + size)
+                n += size
+        return slices
+
     @property
     def parameters(self) -> np.ndarray:
         """Serialized parameters."""
-        tmp = []
-        if "scaling" in self.optimized:
-            tmp.append(np.atleast_1d(self.scaling))
-        if "moment_coeffs" in self.optimized:
-            tmp.append(self.moment_coeffs)
-        if "species_coeffs" in self.optimized:
-            tmp.append(self.species_coeffs)
-        if "radial_coeffs" in self.optimized:
-            tmp.append(self.radial_coeffs.flat)
-        return np.hstack(tmp)
+        names = self.parameter_slices()
+        return np.hstack([np.ravel(getattr(self, name)) for name in names])
 
     @parameters.setter
     def parameters(self, parameters: list[float]) -> None:
@@ -190,55 +210,24 @@ class MTPData:
             MTP parameters.
 
         """
-        species_count = self.species_count
-        rfc = self.radial_funcs_count
-        rbs = self.radial_basis.size
-        asm = self.alpha_scalar_moments
-
-        n = 0
-        if "scaling" in self.optimized:
-            self.scaling = parameters[n]
-            n += 1
-        if "moment_coeffs" in self.optimized:
-            self.moment_coeffs = parameters[n : asm + n]
-            n += asm
-        if "species_coeffs" in self.optimized:
-            self.species_coeffs = parameters[n : n + species_count]
-            n += species_count
-        if "radial_coeffs" in self.optimized:
-            total_radial = parameters[n:]
-            shape = species_count, species_count, rfc, rbs
-            self.radial_coeffs = np.array(total_radial).reshape(shape)
+        shapes = self._block_shapes()
+        for name, sl in self.parameter_slices().items():
+            if name == "scaling":
+                self.scaling = parameters[sl.start]
+            else:
+                setattr(self, name, np.array(parameters[sl]).reshape(shapes[name]))
 
     @property
     def number_of_parameters_optimized(self) -> int:
         """Get number of parameters optimized."""
-        species_count = self.species_count
-        rfc = self.radial_funcs_count
-        rbs = self.radial_basis.size
-        asm = self.alpha_scalar_moments
-        n = 0
-        if "scaling" in self.optimized:
-            n += 1
-        if "moment_coeffs" in self.optimized:
-            n += asm
-        if "species_coeffs" in self.optimized:
-            n += species_count
-        if "radial_coeffs" in self.optimized:
-            n += species_count * species_count * rfc * rbs
-        return n
+        return max((sl.stop for sl in self.parameter_slices().values()), default=0)
 
     def get_bounds(self) -> np.ndarray:
         """Get bounds."""
         tmp = []
-        if "scaling" in self.optimized:
-            tmp.append((0.0, np.inf))
-        if "moment_coeffs" in self.optimized:
-            tmp.extend([(-np.inf, +np.inf)] * self.moment_coeffs.size)
-        if "species_coeffs" in self.optimized:
-            tmp.extend([(-np.inf, +np.inf)] * self.species_coeffs.size)
-        if "radial_coeffs" in self.optimized:
-            tmp.extend([(-np.inf, +np.inf)] * self.radial_coeffs.size)
+        for name, sl in self.parameter_slices().items():
+            bound = 0.0 if name == "scaling" else -np.inf
+            tmp.extend([(bound, np.inf)] * (sl.stop - sl.start))
         return np.vstack(tmp)
 
     def log(self) -> None:

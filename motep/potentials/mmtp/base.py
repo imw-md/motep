@@ -237,11 +237,13 @@ class MagEngineBase(MagModeBase, EngineBase):
         magmoms: npt.NDArray[np.float64] | None = None,
         *,
         mgrad: bool = False,
+        radial: bool = True,  # noqa: ARG002
     ) -> dict:
         """Compute results and populate the parameter-Jacobian basis data.
 
         With ``mgrad`` the magnetic-gradient Jacobian is populated as well
-        (requires a ``train_mgrad`` engine).
+        (requires a ``train_mgrad`` engine). ``radial`` is accepted for the
+        :meth:`EngineBase.jac` interface; the full Jacobian is always computed.
         """
         self._require_train(mgrad=mgrad)
         return self._run_mag(atoms, magmoms, jac=True, mgrad=mgrad)
@@ -273,16 +275,17 @@ class MagEngineBase(MagModeBase, EngineBase):
         self.results["stress"] = stress.flat[[0, 4, 8, 5, 2, 1]]
         self.results["mgrad"] = mg
 
-        self._jac_valid = jac
+        self._jac_valid = self._radial_valid = jac
         self._mgrad_valid = jac and mgrad
         return self.results
 
-    def jac_mgrad(self, atoms: Atoms) -> Jacobian:
+    def jac_mgrad(self, atoms: Atoms, *, radial: bool = True) -> Jacobian:
         """Calculate the Jacobian of the magnetic gradient with respect to parameters.
 
         `jac.parameters` have the shape of `(nparams, natoms)`.
 
         """
+        optimized = self._jac_optimized(radial=radial, linear_needs_jac=True)
         self._require_mgrad()
         spc = self.mtp_data.species_count
         number_of_atoms = len(atoms)
@@ -291,8 +294,8 @@ class MagEngineBase(MagModeBase, EngineBase):
             scaling=np.zeros((1, number_of_atoms)),
             moment_coeffs=self.mbd.dbdmis,
             species_coeffs=np.zeros((spc, number_of_atoms)),
-            radial_coeffs=self.mbd.dgmdcs,
-            optimized=self.mtp_data.optimized,
+            radial_coeffs=self.mbd.dgmdcs if radial else None,
+            optimized=optimized,
         )  # placeholder of the Jacobian with respect to the parameters
         return jac
 

@@ -179,11 +179,11 @@ class MTP(Calculator):
         super().calculate(atoms, properties, system_changes)
         self._store(self.atoms, self.engine.efs(self.atoms))
 
-    def compute_jacobian(self, atoms: Atoms) -> None:
+    def compute_jacobian(self, atoms: Atoms, *, radial: bool = True) -> None:
         """Run a Jacobian pass, populating engine basis data and results."""
         self._guard_static_geometry(self.check_state(atoms))
         Calculator.calculate(self, atoms)
-        self._store(atoms, self.engine.jac(atoms))
+        self._store(atoms, self.engine.jac(atoms, radial=radial))
 
 
 class MMTP(MTP):
@@ -287,8 +287,14 @@ class MMTP(MTP):
         else:
             self._store(self.atoms, self.engine.efs(self.atoms))
 
-    def compute_jacobian(self, atoms: Atoms, *, mgrad: bool = False) -> None:
+    def compute_jacobian(
+        self,
+        atoms: Atoms,
+        *,
+        mgrad: bool = False,
+        radial: bool = True,
+    ) -> None:
         """Run a Jacobian pass, populating engine basis data and results."""
         self._guard_static_geometry(self.check_state(atoms))
         Calculator.calculate(self, atoms)  # refresh self.atoms baseline (copy)
-        self._store(atoms, self.engine.jac(atoms, mgrad=mgrad))
+        self._store(atoms, self.engine.jac(atoms, mgrad=mgrad, radial=radial))

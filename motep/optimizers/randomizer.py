@@ -1,31 +1,22 @@
-"""Module for `Randomizer`."""
+"""Module for `Randomizer` and `Perturber`."""
 
-from typing import Any
+from collections.abc import Callable
 
 import numpy as np
 import numpy.typing as npt
 from scipy.optimize._optimize import OptimizeResult
 
-from motep.loss import LossFunctionBase
 from motep.optimizers.base import ParallelOptimizerBase
 from motep.optimizers.scipy import Callback
 
 
-class Randomizer(ParallelOptimizerBase):
-    """Special `Optimizer` class that actually randomizes parameters."""
+class _RandomizerBase(ParallelOptimizerBase):
+    """Reset parameters in a single move for multi-start / basin escape.
 
-    def __init__(
-        self,
-        loss: LossFunctionBase,
-        *,
-        optimized: list[str] | None = None,
-        **kwargs: dict[str, Any],
-    ) -> None:
-        """Initialize `Randomizer`."""
-        super().__init__(loss=loss, **kwargs)
-        if optimized is None:
-            optimized = ["species_coeffs", "radial_coeffs", "moment_coeffs"]
-        self.optimized = optimized
+    One parameter move per optimized block, reporting the loss before and
+    after.  Subclasses define how each block is redrawn in :meth:`_optimize`
+    and feed that rule to :meth:`_run`.
+    """
 
     @property
     def optimized_default(self) -> list[str]:
@@ -35,31 +26,60 @@ class Randomizer(ParallelOptimizerBase):
     def optimized_allowed(self) -> list[str]:
         return ["species_coeffs", "radial_coeffs", "moment_coeffs"]
 
-    def _optimize(self, **kwargs: dict[str, Any]) -> npt.NDArray[np.float64]:
-        parameters = self.loss.mtp_data.parameters
-        callback = Callback(self.loss)
-        rng: np.random.Generator = self.loss.setting["rng"]
+    def _run(
+        self,
+        draw: Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]],
+    ) -> npt.NDArray[np.float64]:
+        """Apply ``draw`` to every optimized block and report loss before/after.
 
-        # Calculate basis functions of `loss.images`
-        loss_value = self.rank0_loss(parameters)
-        self.rank0_gather_data()
+        Returns
+        -------
+        npt.NDArray[np.float64]
+            The new parameter vector.
 
-        # Print the value of the loss function.
-        callback(OptimizeResult(x=parameters, fun=loss_value))
-
+        """
         mtp_data = self.loss.mtp_data
+        callback = self.callback = Callback(self.loss)
+
+        params = mtp_data.parameters
+        callback(OptimizeResult(x=params, fun=self.rank0_loss(params)))
+
         for key in self.optimized:
-            lb = -5.0
-            ub = +5.0
-            shape = mtp_data[key].shape
-            mtp_data[key] = rng.uniform(lb, ub, size=shape)
-        # Update `parameters` by calling the property
-        parameters = mtp_data.parameters
+            current = np.asarray(getattr(mtp_data, key), dtype=float)
+            setattr(mtp_data, key, draw(current))
 
-        # Evaluate loss with the new parameters
-        loss_value = self.rank0_loss(parameters)
+        params = mtp_data.parameters
+        callback(OptimizeResult(x=params, fun=self.rank0_loss(params)))
+        return params
 
-        # Print the value of the loss function.
-        callback(OptimizeResult(x=parameters, fun=loss_value))
 
-        return parameters
+class Randomizer(_RandomizerBase):
+    """Re-randomize each optimized block from ``uniform(lb, ub)``."""
+
+    def _optimize(
+        self,
+        *,
+        lb: float = -5.0,
+        ub: float = 5.0,
+        seed: int | None = None,
+    ) -> npt.NDArray[np.float64]:
+        rng = np.random.default_rng(seed)
+        return self._run(lambda current: rng.uniform(lb, ub, size=current.shape))
+
+
+class Perturber(_RandomizerBase):
+    """Add Gaussian noise of size ``scale`` times each block's RMS magnitude."""
+
+    def _optimize(
+        self,
+        *,
+        scale: float = 0.1,
+        seed: int | None = None,
+    ) -> npt.NDArray[np.float64]:
+        rng = np.random.default_rng(seed)
+
+        def draw(current: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+            ref = float(np.sqrt(np.mean(current * current))) or 1.0
+            return current + scale * ref * rng.standard_normal(current.shape)
+
+        return self._run(draw)
