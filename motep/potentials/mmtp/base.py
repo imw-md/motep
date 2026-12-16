@@ -96,12 +96,19 @@ class MagMomentBasisData(MagModeBase, MomentBasisData):
             self.dgmdcs = np.full((spc, spc, rfc, nrb, natoms), np.nan)
             self.onsite_dphi = np.full((natoms, obs), np.nan)
 
-    def clean(self, *, jac: bool = True, mgrad: bool = True) -> None:
-        """Clean up moment basis properties."""
-        super().clean(jac=jac)
+    def clean(
+        self,
+        *,
+        jac: bool = True,
+        mgrad: bool = True,
+        radial: bool = True,
+    ) -> None:
+        """Clean up moment basis properties (``radial=False``: see the base class)."""
+        super().clean(jac=jac, radial=radial)
         if mgrad and self.mode == "train_mgrad":
             self.dbdmis[...] = 0.0
-            self.dgmdcs[...] = 0.0
+            if radial:
+                self.dgmdcs[...] = 0.0
 
 
 @dataclass
@@ -260,16 +267,16 @@ class MagEngineBase(TimeReversalSymmetryMixin, MagModeBase, EngineBase):
         magmoms: npt.NDArray[np.float64] | None = None,
         *,
         mgrad: bool = False,
-        radial: bool = True,  # noqa: ARG002
+        radial: bool = True,
     ) -> dict:
         """Compute results and populate the parameter-Jacobian basis data.
 
         With ``mgrad`` the magnetic-gradient Jacobian is populated as well
-        (requires a ``train_mgrad`` engine). ``radial`` is accepted for the
-        :meth:`EngineBase.jac` interface; the full Jacobian is always computed.
+        (requires a ``train_mgrad`` engine). ``radial=False``: see
+        :meth:`EngineBase.jac`.
         """
         self._require_train(mgrad=mgrad)
-        return self._run_mag(atoms, magmoms, jac=True, mgrad=mgrad)
+        return self._run_mag(atoms, magmoms, jac=True, mgrad=mgrad, radial=radial)
 
     def _run_mag(
         self,
@@ -278,6 +285,7 @@ class MagEngineBase(TimeReversalSymmetryMixin, MagModeBase, EngineBase):
         *,
         jac: bool,
         mgrad: bool,
+        radial: bool = True,
     ) -> dict:
         self.check_species(atoms)
         if self.update_neighbor_list(atoms):
@@ -285,8 +293,9 @@ class MagEngineBase(TimeReversalSymmetryMixin, MagModeBase, EngineBase):
 
         magmoms = _ensure_collinear_magmoms(atoms, magmoms)
 
+        skip_radial = jac and not radial and self.linear_jac
         energies, forces, stress, mg = self._calculate(
-            atoms, magmoms, jac=jac, mgrad=mgrad
+            atoms, magmoms, jac=jac, mgrad=mgrad, radial=not skip_radial
         )
 
         self._symmetrize_stress(atoms, stress, jac=jac)
@@ -299,7 +308,8 @@ class MagEngineBase(TimeReversalSymmetryMixin, MagModeBase, EngineBase):
         if mg is not None:
             self.results["mgrad"] = mg
 
-        self._jac_valid = self._radial_valid = jac
+        self._jac_valid = jac
+        self._radial_valid = jac and not skip_radial
         self._mgrad_valid = jac and mgrad
         return self.results
 

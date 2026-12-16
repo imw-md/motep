@@ -25,6 +25,8 @@ class CExtMagMTPEngine(MagEngineBase):
     but uses compiled C code for better performance in some scenarios.
     """
 
+    linear_jac = True
+
     def _calculate_raw(
         self,
         atoms: Atoms,
@@ -32,24 +34,31 @@ class CExtMagMTPEngine(MagEngineBase):
         *,
         jac: bool,
         mgrad: bool,
+        radial: bool = True,
     ) -> tuple:
         """Single-pass E/F/stress/mgrad; possible +/-m symmetrization in base class."""
         if not jac:
             return self._calc_mag_run(atoms, magmoms)
         if mgrad:
-            return self._calc_mag_train_mgrad(atoms, magmoms)
-        return self._calc_mag_train(atoms, magmoms)
+            return self._calc_mag_train_mgrad(atoms, magmoms, radial=radial)
+        return self._calc_mag_train(atoms, magmoms, radial=radial)
 
     def _prepare_inputs(
-        self, atoms: Atoms, *, jac: bool, mgrad: bool
+        self,
+        atoms: Atoms,
+        *,
+        jac: bool,
+        mgrad: bool,
+        radial: bool = True,
     ) -> types.SimpleNamespace:
         """Build the per-call inputs shared by the three magnetic modes.
 
         Cleans the basis-data buffers and collects the neighbour data passed
         to every ``_mmtp_cext.calc_mag_*`` kernel.
         """
-        self.mbd.clean(jac=jac, mgrad=mgrad)
-        self.rbd.clean(jac=jac, mgrad=mgrad)
+        self.mbd.clean(jac=jac, mgrad=mgrad, radial=radial)
+        if radial:
+            self.rbd.clean(jac=jac, mgrad=mgrad)
 
         js = self._neighbors
         itypes = get_types(atoms, self.mtp_data.species)
@@ -83,10 +92,16 @@ class CExtMagMTPEngine(MagEngineBase):
 
         return energies, forces, stress, mgrad
 
-    def _calc_mag_train(self, atoms: Atoms, magmoms: np.ndarray) -> tuple:
+    def _calc_mag_train(
+        self,
+        atoms: Atoms,
+        magmoms: np.ndarray,
+        *,
+        radial: bool = True,
+    ) -> tuple:
         """Calculate energies, forces, and stress for training mode."""
         mtp_data = self.mtp_data
-        p = self._prepare_inputs(atoms, jac=True, mgrad=False)
+        p = self._prepare_inputs(atoms, jac=True, mgrad=False, radial=radial)
 
         energies = _mmtp_cext.calc_mag_train(
             p.js,
@@ -97,6 +112,7 @@ class CExtMagMTPEngine(MagEngineBase):
             mtp_data,
             self.rbd,
             self.mbd,
+            radial=radial,
         )
 
         moment_coeffs = mtp_data.moment_coeffs
@@ -106,10 +122,16 @@ class CExtMagMTPEngine(MagEngineBase):
 
         return energies, forces, stress, None
 
-    def _calc_mag_train_mgrad(self, atoms: Atoms, magmoms: np.ndarray) -> tuple:
+    def _calc_mag_train_mgrad(
+        self,
+        atoms: Atoms,
+        magmoms: np.ndarray,
+        *,
+        radial: bool = True,
+    ) -> tuple:
         """Calculate energies, forces, stress, and magnetic gradients for train_mgrad mode."""
         mtp_data = self.mtp_data
-        p = self._prepare_inputs(atoms, jac=True, mgrad=True)
+        p = self._prepare_inputs(atoms, jac=True, mgrad=True, radial=radial)
 
         energies, onsite_mgrad = _mmtp_cext.calc_mag_train_mgrad(
             p.js,
@@ -120,6 +142,7 @@ class CExtMagMTPEngine(MagEngineBase):
             mtp_data,
             self.rbd,
             self.mbd,
+            radial=radial,
         )
 
         moment_coeffs = mtp_data.moment_coeffs

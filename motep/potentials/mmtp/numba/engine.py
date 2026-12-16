@@ -46,6 +46,7 @@ class NumbaMagMTPEngine(MagEngineBase):
         *,
         jac: bool,
         mgrad: bool,
+        radial: bool = True,  # noqa: ARG002
     ) -> tuple:
         """Single-pass E/F/stress/mgrad; possible +/-m symmetrization in base class."""
         if not jac:

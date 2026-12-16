@@ -94,7 +94,8 @@ void calc_mag_train(
     double *mbd_dvdcs,
     double *mbd_dgdcs,
     double *mbd_dsdcs,
-    double *onsite_phi); /* (n_atoms, onsite_basis_size) */
+    double *onsite_phi, /* (n_atoms, onsite_basis_size) */
+    int radial);        /* 0: skip rbd and the radial-coeff Jacobians */
 
 /* Training mode calculation with magnetic gradients */
 void calc_mag_train_mgrad(
@@ -138,6 +139,7 @@ void calc_mag_train_mgrad(
     double *mbd_dsdcs,
     double *onsite_phi,    /* (n_atoms, onsite_basis_size) - in-place, written like mbd fields */
     double *onsite_dphi,   /* (n_atoms, onsite_basis_size) */
-    double *onsite_mgrad); /* (n_atoms) */
+    double *onsite_mgrad, /* (n_atoms) */
+    int radial);          /* 0: skip rbd and the radial-coeff Jacobians */
 
 #endif /* MMTP_CEXT_H */
