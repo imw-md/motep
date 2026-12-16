@@ -65,11 +65,26 @@ class TestCollinearMagmoms:
             _evaluate(engine, atoms, magmoms=magmoms_2d)
 
 
+@pytest.mark.parametrize("alias", ["Chebyshev", "RBAnyMagn"])
+@pytest.mark.parametrize("engine_class", [CExtMagMTPEngine, _numba_mag_param])
+def test_basis_type_aliases(
+    alias: str,
+    engine_class: type[MagEngineBase],
+    data_path: pathlib.Path,
+) -> None:
+    """Other names of the ``BChebyshev`` basis give the same energy."""
+    path = data_path / "original/mag"
+    atoms = read_cfg(path / "mag.cfg", index=-1)
+    mtp_data = read_mmtp(path / "04.mmtp")
+    mtp_data.magnetic_basis.type = "BChebyshev"
+    ref = engine_class(mtp_data).efs(atoms)["energy"]
+    mtp_data.magnetic_basis.type = alias
+    assert engine_class(mtp_data).efs(atoms)["energy"] == pytest.approx(ref, rel=1e-14)
+
+
 @pytest.mark.parametrize("level", [2, 4, 6, 8, 10])
 @pytest.mark.parametrize("mode", ["run", "train", "train_mgrad"])
-@pytest.mark.parametrize(
-    "basis_type", ["Chebyshev", "BChebyshev", "BChebyshevEven", "RBAnyMagn"]
-)
+@pytest.mark.parametrize("basis_type", ["BChebyshev", "BChebyshevEven"])
 @pytest.mark.parametrize("engine_class", [CExtMagMTPEngine])
 @pytest.mark.parametrize("use_onsite", [False, True])
 def test_mmtp_energies_forces_stress(
@@ -92,7 +107,7 @@ def test_mmtp_energies_forces_stress(
         pytest.skip(f"Data file {mtp_path} not found")
 
     mtp_data = read_mmtp(mtp_path)
-    mtp_data.magnetic_basis.type = basis_type  # Override basis type for testing
+    mtp_data.magnetic_basis.type = basis_type
 
     # Create engines with both implementations
     engine = engine_class(mtp_data, mode=mode)
@@ -136,8 +151,7 @@ def test_mmtp_energies_forces_stress(
         err_msg=f"Stress differs at level {level}, mode {mode}, engine {engine_class}",
     )
 
-    # Compare magnetic gradients. Plain ``train`` mode has no ``mgrad`` target,
-    # so neither engine computes it there.
+    # Plain ``train`` mode does not compute ``mgrad``.
     if mode == "train":
         assert "mgrad" not in result
         assert "mgrad" not in ref_result
@@ -152,11 +166,9 @@ def test_mmtp_energies_forces_stress(
 
 
 @pytest.mark.parametrize("level", [2, 4, 6, 8, 10])
-@pytest.mark.parametrize("mode", ["run", "train_mgrad"])  # train does not produce mgrad
+@pytest.mark.parametrize("mode", ["run", "train_mgrad"])
 @pytest.mark.parametrize("engine_class", [CExtMagMTPEngine, _numba_mag_param])
-@pytest.mark.parametrize(
-    "basis_type", ["Chebyshev", "BChebyshev", "BChebyshevEven", "RBAnyMagn"]
-)
+@pytest.mark.parametrize("basis_type", ["BChebyshev", "BChebyshevEven"])
 @pytest.mark.parametrize("use_onsite", [False, True])
 def test_mgrad(
     engine_class: type[MagEngineBase],
@@ -174,7 +186,7 @@ def test_mgrad(
         pytest.skip(f"Data file {mtp_path} not found")
 
     mtp_data = read_mmtp(mtp_path)
-    mtp_data.magnetic_basis.type = basis_type  # Override basis type for testing
+    mtp_data.magnetic_basis.type = basis_type
 
     engine = engine_class(mtp_data, mode=mode)
 
@@ -200,9 +212,7 @@ def test_mgrad(
 
 @pytest.mark.parametrize("level", [2, 4, 6, 8, 10])
 @pytest.mark.parametrize("engine_class", [CExtMagMTPEngine, _numba_mag_param])
-@pytest.mark.parametrize(
-    "basis_type", ["Chebyshev", "BChebyshev", "BChebyshevEven", "RBAnyMagn"]
-)
+@pytest.mark.parametrize("basis_type", ["BChebyshev", "BChebyshevEven"])
 @pytest.mark.parametrize("use_onsite", [False, True])
 def test_forces(
     engine_class: type[MagEngineBase],
@@ -219,7 +229,7 @@ def test_forces(
         pytest.skip(f"Data file {mtp_path} not found")
 
     mtp_data = read_mmtp(mtp_path)
-    mtp_data.magnetic_basis.type = basis_type  # Override basis type for testing
+    mtp_data.magnetic_basis.type = basis_type
 
     engine = engine_class(mtp_data)
 
@@ -245,9 +255,7 @@ def test_forces(
 
 @pytest.mark.parametrize("level", [2, 4, 6, 8, 10])
 @pytest.mark.parametrize("engine_class", [CExtMagMTPEngine, _numba_mag_param])
-@pytest.mark.parametrize(
-    "basis_type", ["Chebyshev", "BChebyshev", "BChebyshevEven", "RBAnyMagn"]
-)
+@pytest.mark.parametrize("basis_type", ["BChebyshev", "BChebyshevEven"])
 @pytest.mark.parametrize("use_onsite", [False, True])
 def test_stress(
     engine_class: type[MagEngineBase],
@@ -264,7 +272,7 @@ def test_stress(
         pytest.skip(f"Data file {mtp_path} not found")
 
     mtp_data = read_mmtp(mtp_path)
-    mtp_data.magnetic_basis.type = basis_type  # Override basis type for testing
+    mtp_data.magnetic_basis.type = basis_type
 
     mtp = engine_class(mtp_data)
 

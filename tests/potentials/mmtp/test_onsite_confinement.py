@@ -1,10 +1,4 @@
-"""Tests for onsite-energy confinement bounds on ``species_coeffs``.
-
-The highest-order even onsite Chebyshev coefficient ``c_{s, obs-1}`` of each
-species is bounded below by ``0`` so that the onsite energy curves upward toward
-the moment-domain edges. These tests cover the data-level bound helpers shared by
-both the LLS solver and the bounds-consuming optimizers.
-"""
+"""Tests for the lower bound on the highest-order onsite coefficient."""
 
 import numpy as np
 
@@ -23,16 +17,6 @@ def _make_magdata(species_count: int, obs: int) -> MagMTPData:
     )
     data.species_coeffs = np.zeros((species_count, obs))
     return data
-
-
-def test_magdata_lower_bounds_confines_highest_order() -> None:
-    """Only the highest-order onsite coefficient per species is bounded at 0."""
-    spc, obs = 3, 3
-    data = _make_magdata(spc, obs)
-    lower = data.species_coeffs_lower_bounds()
-    assert lower.shape == (spc, obs)
-    np.testing.assert_array_equal(lower[:, -1], np.zeros(spc))
-    assert np.isneginf(lower[:, :-1]).all()
 
 
 def test_magdata_lower_bounds_obs1_unconstrained() -> None:

@@ -7,9 +7,9 @@ import numpy as np
 import pytest
 from ase import Atoms
 
+from motep.calculator import MTP
 from motep.io.mlip.cfg import read_cfg
 from motep.io.mlip.mtp import read_mmtp, read_mtp
-from motep.calculator import MTP
 from motep.loss import ErrorPrinter, LossFunction, LossSetting
 from motep.optimizers.lls import LLSOptimizer
 from motep.parallel import world
@@ -394,18 +394,9 @@ def test_mmtp_mgrad(
     optimized: list[str],
     data_path: pathlib.Path,
 ) -> None:
-    """Test `LLSOptimizer` when magnetic-moment gradients are in the loss.
-
-    The magnetic-moment gradient model is
-    ``mgrad = moment_coeffs @ dbdmis + onsite_mgrad(species_coeffs)``
-    (with a positive sign, unlike forces).  We generate self-consistent ``mgrad``
-    targets from a known potential, perturb the coefficients, and require that LLS
-    recovers a (near-)exact fit when ``mgrad`` alone is minimized.
-    """
+    """`LLSOptimizer` fits ``mgrad`` targets made by the potential itself exactly."""
     path = data_path / "original/mag"
     mtp_path = path / f"{level:02d}.mmtp"
-    if not mtp_path.exists():
-        pytest.skip(f"Data file {mtp_path} not found")
 
     mtp_data = read_mmtp(mtp_path)
     images = read_cfg(path / "mag.cfg", index=":")
@@ -414,18 +405,11 @@ def test_mmtp_mgrad(
     mtp_data.optimized = ["moment_coeffs", "species_coeffs"]
     mtp_data.initialize(rng=rng)
 
-    # Generate self-consistent `mgrad` targets from the known potential so that an
-    # exact solution exists.
     for atoms in images:
         atoms.set_initial_magnetic_moments(atoms.get_magnetic_moments())
-        calc = MTP(mtp_data, engine=engine, mode="train_mgrad")
-        atoms.calc = calc
-        calc.calculate(atoms)
-        atoms.calc.results["mgrad"] = np.array(calc.results["mgrad"], copy=True)
-        atoms.calc.results["energy"] = float(calc.results["energy"])
-        atoms.calc.results["forces"] = np.array(calc.results["forces"], copy=True)
+        atoms.calc = MTP(mtp_data, engine=engine, mode="train_mgrad")
+        atoms.calc.calculate(atoms)
 
-    # Isolate the `mgrad` contribution in the loss.
     setting = LossSetting(
         energy_weight=0.0,
         forces_weight=0.0,
@@ -442,7 +426,6 @@ def test_mmtp_mgrad(
         engine=engine,
     )
 
-    # Perturb the coefficients away from the self-consistent solution.
     mtp_data.moment_coeffs[...] = rng.standard_normal(mtp_data.moment_coeffs.shape)
     if "species_coeffs" in optimized:
         mtp_data.species_coeffs[...] = rng.standard_normal(
@@ -456,26 +439,18 @@ def test_mmtp_mgrad(
 
     f_2 = loss(mtp_data.parameters)
 
-    # An exact solution exists, so LLS must reduce the mgrad loss to ~0.
     assert f_2 < f_1
     assert f_2 < 1e-10, f"mgrad loss not minimized: {f_1:.3e} -> {f_2:.3e}"
 
 
 def test_calc_coeffs_bounded_branch() -> None:
-    """`_calc_coeffs` enforces a lower bound when one is finite, else solves freely.
-
-    ``_calc_coeffs`` does not use ``self``, so it can be called unbound on a tiny
-    synthetic system whose unconstrained solution is negative for the bounded
-    variable.
-    """
+    """`_calc_coeffs` clips a variable at a finite lower bound, else solves freely."""
     matrix = np.eye(3)
     vector = np.array([1.0, -2.0, 3.0])
 
-    # Unconstrained solve recovers the (negative) raw solution.
     coeffs_free = LLSOptimizer._calc_coeffs(None, matrix, vector)
     assert coeffs_free[1] < 0.0
 
-    # Bounding variable 1 at >= 0 clips it to 0 while the rest are unchanged.
     lower = np.array([-np.inf, 0.0, -np.inf])
     upper = np.full(3, np.inf)
     coeffs_bounded = LLSOptimizer._calc_coeffs(
@@ -490,11 +465,9 @@ def test_mmtp_onsite_confinement(level: int, data_path: pathlib.Path) -> None:
     """LLS keeps the highest-order onsite coefficient non-negative per species."""
     path = data_path / "original/mag"
     mtp_path = path / f"{level:02d}_onsite.mmtp"
-    if not mtp_path.exists():
-        pytest.skip(f"Data file {mtp_path} not found")
 
     mtp_data = read_mmtp(mtp_path)
-    assert mtp_data.onsite_basis.size > 1  # confinement only meaningful for obs > 1
+    assert mtp_data.onsite_basis.size > 1
     images = read_cfg(path / "mag.cfg", index=":")
 
     setting = LossSetting(
@@ -524,7 +497,6 @@ def test_mmtp_onsite_confinement(level: int, data_path: pathlib.Path) -> None:
 
     f_2 = loss(mtp_data.parameters)
 
-    # The bounded fit must not increase the loss and must satisfy confinement.
     assert f_2 <= f_1
     assert (mtp_data.species_coeffs[:, -1] >= 0.0).all()
 
